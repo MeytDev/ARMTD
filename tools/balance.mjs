@@ -1,4 +1,5 @@
 import { writeFileSync } from "node:fs";
+import { SPECIALIZATIONS } from "../game/specializations.js";
 import { parseArgs } from "node:util";
 import { pathToFileURL } from "node:url";
 import { Game, GAME_VERSION } from "../game/game.js";
@@ -92,7 +93,12 @@ function buyLevel(game, tower) {
       || ["as", "ad", "mag"].indexOf(a.code) - ["as", "ad", "mag"].indexOf(b.code));
     offers[0].apply(tower);
   }
-  if (tower.canChooseArcherPath()) tower.chooseArcherPath(game.towers.indexOf(tower) === 0 ? "pierce" : "focus");
+  const stage = tower.pendingSpecialization();
+  if (stage) {
+    const choices = SPECIALIZATIONS[tower.def.id][stage];
+    const choice = stage === "basic" && tower.def.id === "archer" && game.towers.indexOf(tower) !== 0 ? choices[1] : choices[0];
+    tower.chooseSpecialization(stage, choice.id);
+  }
   return true;
 }
 
@@ -198,7 +204,7 @@ export function simulate({ map = 0, seed = 17, policy = "coverage", stars = 0, u
   const towers = game.towers.map(t => ({
     id: t.def.id, level: t.level, site: [t.gx, t.gy], spent: t.spentGold,
     kills: t.kills, damage: Math.round(t.damageDealt),
-    choices: t.specialUpgrades.map(s => s.rarityId)
+    basicPath: t.basicPath, skillPath: t.skillPath, choices: t.specialUpgrades.map(s => s.rarityId)
   }));
   const spendTotal = towers.reduce((n, tower) => n + tower.spent, 0);
   const uplinkGold = game.towers.reduce((n, tower) => n + (tower.uplinkTotalGold || 0), 0);

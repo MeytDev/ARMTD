@@ -26,8 +26,8 @@
 
 ### Bir sonraki turda karar verilecek sırayla
 
-1. **İkinci bir sıfır yıldız stratejisi bul.** Peel kullanmadan veya can biriktirmeye daha az dayanan bir savunmayla ilk haritanın finalini dene. Önceden ayrılmış yeni seed'lerle, kaçan düşman ve kalan can dağılımlarını karşılaştır.
+1. **Sıfır kaçaklı oyuncu kurulumunu karşılaştır.** Neo City’de Blizzard ve Breaker konumlarını, hedef önceliğini, Special Upgrade seçimlerini, 20/21 zamanlamasını ve ilk kaçağı kaydet. Bu kararları aynı seed ile oynatabilmek sonraki simülasyon hedefi.
 2. **İlk yenilginin ne öğrettiğini ölç.** Yeni oyuncuya aynı haritada iki deneme ver. İkinci denemede konumu, hedef önceliğini veya yükseltme zamanını değiştirdi mi, ilk kaçağı kaç dalga erteledi? Sonucu simülasyonla karşılaştır.
-3. **Ortak uzmanlık kuralını ikinci kuleyle doğrula.** İki gerçekten farklı görev sunan bir kule seç. Stat ölçeklerini ve fırsat maliyetini İngilizce seçim metninde göster. Özel teklif RNG'si ile uzmanlık seçimi ayrı kalmalı.
-4. **Sekizinci haritanın rolünü kararlaştır.** Peel'siz etap tasarımı isteniyorsa harita seçiminde belirt. Bütün kulelerin kullanılacağı bir etap isteniyorsa 2×2 alan sağlayan ikinci tasarımın rotasını ve savaş sonuçlarını aynı seed ile karşılaştır.
+3. ✓ **Yedi kuleye ortak uzmanlık akışı uygulandı.** Seviye 5 temel saldırı veya destek, seviye 15 aktif yetenek seçimi açar. Seçimler rastgele tekliften sonra yapılır.
+4. ✓ **Hex Against Four’un tasarım hedefi kesinleşti.** 2×2 alan bulunmaması bu bölümün Peel’siz oynanmasını sağlar.
 5. **Ses ve görsel okunabilirliği insanla doğrula.** İlk boss'un zayıflık penceresini ses kapalıyken ve açıkken ne zaman fark ettiklerini ölç. Aynı deneyi kısa rota üzerinde yoğun bir geç dalgada tekrarla.

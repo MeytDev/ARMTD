@@ -555,12 +555,7 @@ function computePrevWaveTotals(prevWave) {
           this.poisonTickTimer += this.poisonTickCD;
 
           const rawMagic = this.poisonStacks * this.poisonPerTick * (1 - this.poisonResist);
-          const dealt = this.takeDamage(0, rawMagic, 0, this.poisonMagicPen, this.poisonSource, false, true);
-
-          if (this.poisonSource) {
-            this.poisonSource.damageDealt += dealt;
-            // DOT’dan mana kazandırmıyoruz (istenirse açılabilir)
-          }
+          this.takeDamage(0, rawMagic, 0, this.poisonMagicPen, this.poisonSource, false, true, null, false, this.poisonByTower);
         }
       }
 
@@ -660,7 +655,7 @@ function computePrevWaveTotals(prevWave) {
     //    applyMagicDamage(magicRaw, this.mr, magicPenFlat)
     // 3) Global savunmasiz kalma carpani (blizzard vuln) eklenir.
     // 4) Son hasar HP'den duser; floater/kill/summon gibi yan etkiler tetiklenir.
-    takeDamage(physRaw, magicRaw, armorPenPct, magicPenFlat, sourceTower, showFloat=true, isDot=false, floatColor=null, isCrit=!!sourceTower?._lastShotWasCrit) {
+    takeDamage(physRaw, magicRaw, armorPenPct, magicPenFlat, sourceTower, showFloat=true, isDot=false, floatColor=null, isCrit=!!sourceTower?._lastShotWasCrit, contributors=null) {
       if(this.dead) return 0;
 
       let dealt=0;
@@ -670,12 +665,12 @@ function computePrevWaveTotals(prevWave) {
       const hpBefore = Math.max(0, Number(this.hp) || 0);
       const actual = Math.min(dealt, hpBefore);
       const overkill = Math.max(0, dealt - actual);
-      if (this.game?.recordDamage) this.game.recordDamage(actual, sourceTower || null, overkill);
+      if (this.game?.recordDamage) this.game.recordDamage(actual, sourceTower || null, overkill, contributors);
 
       this.hp -= actual;
       if (sourceTower) this.lastHitTower = sourceTower;
 
-      if (showFloat && actual > 0.5 && this.game) {
+      if (showFloat && actual > 0.5 && this.game && (!this.game.compactCombat || this.game.floaters.length < 18)) {
         const txt = isCrit ? `💥 ${formatCompact(actual)}` : `${formatCompact(actual)}`;
         this.game.floaters.push(acquireFloatingText(this.x, this.y - 0.35, txt, CFG.FLOAT_TEXT_LIFE, isCrit ? CFG.FLOAT_TEXT_CRIT_SIZE : CFG.FLOAT_TEXT_SIZE, isCrit, false, floatColor));
       }

@@ -36,7 +36,8 @@ class FloatingText {
       this.dead=false;
 
       const safeLife = Math.max(0.0001, life || CFG.FLOAT_TEXT_LIFE || 1);
-      const jitterX = (random()*2-1) * CFG.FLOAT_TEXT_SPREAD;
+      // Text can be omitted under visual load. Keep its motion off the combat RNG stream.
+      const jitterX = (Math.random()*2-1) * CFG.FLOAT_TEXT_SPREAD;
       this.vx = jitterX;
       this.vy = -CFG.FLOAT_TEXT_RISE / safeLife;
       return this;
@@ -302,7 +303,8 @@ class EffectLine {
 
     update(dt, game){
       if(this.dead) return;
-      this.updateTrail(dt);
+      if (game.simpleProjectiles) this.trailNodes.length = 0;
+      else this.updateTrail(dt);
       if (this._spent) {
         if (this.trailNodes.length === 0) this.dead = true;
         return;

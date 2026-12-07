@@ -1,4 +1,5 @@
-﻿import { CFG } from "./config.js";
+﻿import { SPECIALIZATIONS, STAGE_LEVEL, manaRate } from "./specializations.js";
+import { CFG } from "./config.js";
 import { clamp, dist2, randInt, random, now, formatCompact, pickN } from "./utils.js";
 import { applyPhysicalDamage, applyMagicDamage } from "./damage.js";
 import {
@@ -81,7 +82,7 @@ const MILESTONES = new Set([5,10,15,20]);
   function archerPowerShotBonus(tLike){
     const lvl = tLike?.level ?? 1;
     const magic = magicPower(tLike);
-    return 1.50 + (lvl-1)*0.042 + magic*0.110;
+    return (1.50 + (lvl-1)*0.042 + magic*0.110) * (tLike?.skillPath === "draw" ? 1.20 : 1);
   }
 
   function poisonSkillMultiplier(tLike){
@@ -89,7 +90,7 @@ const MILESTONES = new Set([5,10,15,20]);
     const baseMagic = 35;
     const effectiveMagic = Math.max(0, magic - baseMagic);
     // Low baseline with slightly improved growth while keeping high multipliers harder to reach.
-    return 1.1 + 2.15 * (1 - Math.exp(-effectiveMagic / 1900));
+    return 1 + (0.1 + 2.15 * (1 - Math.exp(-effectiveMagic / 1900))) * (tLike?.skillPath === "culture" ? 1.15 : 1);
   }
 
   function poisonFromShotValue(tLike, physRaw, magicRaw){
@@ -102,13 +103,13 @@ const MILESTONES = new Set([5,10,15,20]);
   function breakerAutoShred(tLike){
     const lvl = tLike?.level ?? 1;
     const magic = magicPower(tLike);
-    return 8 + Math.floor((lvl-1)/2) + Math.floor(magic/2.8);
+    return Math.floor((8 + Math.floor((lvl-1)/2) + Math.floor(magic/2.8)) * (tLike?.basicPath === "breach" ? 1.25 : 1));
   }
 
   function breakerBombProfile(tLike){
     const lvl = tLike?.level ?? 1;
     const magic = magicPower(tLike);
-    const radius = 1.52 + (lvl-1)*0.028 + magic*0.0014;
+    const radius = (1.52 + (lvl-1)*0.028 + magic*0.0014) * (tLike?.skillPath === "blast" ? 1.20 : 1);
     const shred = 12 + Math.floor((lvl-1)/2) + Math.floor(magic/1.6);
     const magicDamage = (20 + (lvl-1)*1.60 + magic*1.45) * (tLike?.perks?.dmgMul ?? 1);
     return { radius, shred, magicDamage };
@@ -126,6 +127,11 @@ const MILESTONES = new Set([5,10,15,20]);
     const slowPct = clamp(0.18 + (lvl-1)*0.011 + magic*0.0021, 0.18, 0.995);
     const dur = 0.95 + (lvl-1)*0.024 + magic*0.0060;
     return { slowPct, duration: dur };
+  }
+
+  function mageChainHopDelay(t){
+    const attackSpeed = t.AS ?? t.def?.base?.AS ?? 1.24;
+    return clamp(0.17 / Math.max(0.25, attackSpeed), 0.03, 0.22);
   }
 
   function mageChainMultiplier(level){
@@ -151,8 +157,12 @@ const MILESTONES = new Set([5,10,15,20]);
     return CFG.PRESTIGE_ACTIVE_SEC * multiplier;
   }
 
-  function magePrestigeAuraProfile(){
-    return MAGE_PRESTIGE_AURA;
+  function magePrestigeAuraProfile(t){
+    if (t?.basicPath !== "charged" && t?.skillPath !== "relay") return MAGE_PRESTIGE_AURA;
+    return {
+      manaMultiplier: MAGE_PRESTIGE_AURA.manaMultiplier * (t.basicPath === "charged" ? 1.10 : 1),
+      rangeBonus: MAGE_PRESTIGE_AURA.rangeBonus + (t.skillPath === "relay" ? 1 : 0)
+    };
   }
 
   function sniperCarepackageGoldForWave(waveNum){
@@ -436,7 +446,7 @@ function gainCurve(levelBefore) {
     const ratio = magic / SNIPER_MAGIC_BASELINE_LV20;
     const base = 0.0095;
     const growth = 0.0020 * Math.pow(Math.max(0, Math.log2(1 + ratio * 0.9)), 1.9);
-    return Math.max(0.0075, base + growth);
+    return Math.max(0.0075, base + growth) * (tLike?.skillPath === "growth" ? 1.12 : 1);
   }
 
   function sniperOverlevelPct(tLike){
@@ -498,7 +508,7 @@ const TOWER_DEFS = [
         ArP: 0.00, MaP: 0
       },
       skill: (tower) => null,
-      skillDesc: (tLike) => {
+      skillDesc: (tLike, value = String) => {
         return "Each cast banks Core HP and gold until the field clears. Magic increases both rewards. Core HP can exceed its starting value.";
       },
       projectile: { speedTilesPerSec: CFG.PEEL_PROJECTILE_SPEED },
@@ -532,9 +542,9 @@ const TOWER_DEFS = [
         const bonus = archerPowerShotBonus(tower);
         return { kind:"powershot", bonusPhysicalMultiplier: bonus };
       },
-      skillDesc: (tLike) => {
+      skillDesc: (tLike, value = String) => {
         const bonus = archerPowerShotBonus(tLike);
-        return `Next hit deals x${bonus.toFixed(2)} damage.`;
+        return `Next hit deals x${value(bonus.toFixed(2), "magic")} physical damage.`;
       },
       projectile: { speedTilesPerSec: 8.8 },
 
@@ -563,26 +573,26 @@ const TOWER_DEFS = [
         tower.mana = 0;
 
         const magic = magicPower(tower);
-        const jumps = 2 + Math.floor((tower.level-1)/3) + Math.floor(magic/78);
+        const jumps = 2 + (tower.skillPath === "relay" ? 2 : 0) + Math.floor((tower.level-1)/3) + Math.floor(magic/78);
         const mult  = mageChainMultiplier(tower.level);
         const radius= 2.55 + (tower.level-1)*0.034 + magic*0.0018;
 
         return { kind:"chain", chain: { jumps, radiusTiles: radius, multiplier: mult } };
       },
-      skillDesc: (tLike) => {
+      skillDesc: (tLike, value = String) => {
         const lvl = tLike.level ?? 1;
         const magic = magicPower(tLike);
-        const jumps = 2 + Math.floor((lvl-1)/3) + Math.floor(magic/78);
+        const jumps = 2 + (tLike.skillPath === "relay" ? 2 : 0) + Math.floor((lvl-1)/3) + Math.floor(magic/78);
         const mult  = mageChainMultiplier(lvl);
         const radius= 2.55 + (lvl-1)*0.034 + magic*0.0018;
-        return `Chain Bolt: ${jumps} jumps in ${radius.toFixed(2)} range. Each jump keeps x${mult.toFixed(2)} damage (max x0.99).`;
+        return `Chain Bolt: ${value(jumps, "magic")} jumps in ${value(radius.toFixed(2), "magic")} range. Each jump keeps x${mult.toFixed(2)} damage (max x0.99). Jumps travel ${value(mageChainHopDelay(tLike).toFixed(3), "speed")}s apart, scaling with Attack Speed.`;
       },
       projectile: { speedTilesPerSec: 7.2 },
 
       prestige: { mana: 400, name: "Arcstorm",
-        desc: () => {
-          const aura = magePrestigeAuraProfile();
-          return `For ${prestigeDurationFor("mage").toFixed(1)}s, other nearby towers gain Mana x${aura.manaMultiplier.toFixed(2)}. Mage no longer auto-attacks after Prestige.`;
+        desc: t => {
+          const aura = magePrestigeAuraProfile(t);
+          return `For ${(prestigeDurationFor("mage") * (t?.skillPath === "flow" ? 1.15 : 1)).toFixed(1)}s, other nearby towers gain Mana x${aura.manaMultiplier.toFixed(2)}. Mage no longer auto-attacks after Prestige.`;
         }
       }
     },
@@ -591,7 +601,7 @@ const TOWER_DEFS = [
       icon: "🔨",
       name: "Breaker Tower",
       cost: 200,
-      autoAttackDesc: (tLike) => `Shreds ${breakerAutoShred(tLike)} armor on hit.`,
+      autoAttackDesc: (tLike, value = String) => `Shreds ${value(breakerAutoShred(tLike), "magic")} armor on hit.`,
       skillName: "Shatter Bomb",
       skillManaCost: 25,
       behavior: "projectile",
@@ -608,9 +618,9 @@ const TOWER_DEFS = [
         const p = breakerBombProfile(tower);
         return { kind:"breakerBomb", radiusTiles: p.radius, shredFlat: p.shred, magicDamage: p.magicDamage };
       },
-      skillDesc: (tLike) => {
+      skillDesc: (tLike, value = String) => {
         const p = breakerBombProfile(tLike);
-        return `Throws an AOE bomb: ${Math.round(p.magicDamage)} magic damage in ${p.radius.toFixed(2)} radius and Armor Shred ${p.shred}.`;
+        return `Throws an AOE bomb: ${value(Math.round(p.magicDamage), "magic")} magic damage in ${value(p.radius.toFixed(2), "magic")} radius and Armor Shred ${value(p.shred, "magic")}.`;
       },
       projectile: { speedTilesPerSec: 7.4 },
 
@@ -638,18 +648,17 @@ const TOWER_DEFS = [
         if (tower.mana < tower.maxMana) return null;
         tower.mana = 0;
         const p = blizzardSlowProfile(tower);
-        return { kind:"frostPulse", slowPct: p.slowPct, duration: p.duration };
+        return { kind:"frostPulse", slowPct: p.slowPct, duration: p.duration * (tower.skillPath === "deep" ? 1.30 : 1) };
       },
-      skillDesc: (tLike) => {
+      skillDesc: (tLike, value = String) => {
         const p = blizzardSlowProfile(tLike);
-        const magic = magicPower(tLike);
         const pulseMagicDamage = blizzardPulseMagicDamage(tLike);
-        return `Emits a Frost Pulse: ${Math.round(p.slowPct*100)}% slow for ${p.duration.toFixed(2)}s and ${Math.round(pulseMagicDamage)} magic damage.`;
+        return `Emits a Frost Pulse: ${value(Math.round(p.slowPct*100), "magic")}% slow for ${value((p.duration * (tLike.skillPath === "deep" ? 1.30 : 1)).toFixed(2), "magic")}s and ${value(Math.round(pulseMagicDamage), "magic")} base magic damage plus ${value("35%", "attack")} of rolled Attack Damage (before damage bonuses).`;
       },
       projectile: { speedTilesPerSec: 6.9 },
 
       prestige: { mana: 600, name: "Frostbite",
-        desc: () => `For ${prestigeDurationFor("blizzard").toFixed(1)}s, each Frost Pulse roots one unfrozen enemy for 3.0s and applies Frostbite DOT.`
+        desc: () => `For ${prestigeDurationFor("blizzard").toFixed(1)}s, direct hits root an unfrozen target for 3.0s and apply Frostbite DOT.`
       }
     },
     {
@@ -673,9 +682,9 @@ const TOWER_DEFS = [
         tower.mana = 0;
         return { kind:"toxic", mult: poisonSkillMultiplier(tower) };
       },
-      skillDesc: (tLike) => {
+      skillDesc: (tLike, value = String) => {
         const mult = poisonSkillMultiplier(tLike);
-        return `Each attack deals Poison. Each skill multiplies the current Poison x${mult.toFixed(2)}.`;
+        return `Each attack deals Poison. Each skill multiplies the current Poison x${value(mult.toFixed(2), "magic")}.`;
       },
       projectile: { speedTilesPerSec: 7.6 },
 
@@ -688,7 +697,7 @@ const TOWER_DEFS = [
       icon: "🎯",
       name: "Sniper Tower",
       cost: 1500,
-      autoAttackDesc: "Very long-range heavy shots. Basic hit briefly applies 100% slow (0.1s).",
+      autoAttackDesc: t => `Very long-range heavy shots. A direct hit stops the target for ${t.basicPath === "pin" ? "0.18" : "0.10"}s.`,
       skillName: "Overlevel",
       skillManaCost: 300,
       behavior: "projectile",
@@ -704,8 +713,8 @@ const TOWER_DEFS = [
         tower.mana = 0;
         return { kind:"overlevel" };
       },
-      skillDesc: (tLike) => {
-        return `At full mana, gains +1 Secondary Level (unlimited). Current gain +${sniperOverlevelPct(tLike).toFixed(2)}%.`;
+      skillDesc: (tLike, value = String) => {
+        return `At full mana, gains +1 Secondary Level (unlimited). Current gain +${value(sniperOverlevelPct(tLike).toFixed(2), "magic")}%.`;
       },
       projectile: { speedTilesPerSec: 12.5 },
 
@@ -773,6 +782,8 @@ class Tower {
       // Targeting
       this.targetMode = "first";
       this.lockedTarget = null;
+      this.basicPath = null;
+      this.skillPath = null;
       if (def.id === "archer") {
         this.archerSpecialization = null;
         this.focusTarget = null;
@@ -802,13 +813,22 @@ class Tower {
     }
 
     isPrestige(){ return this.level >= CFG.PRESTIGE_LEVEL; }
+    pendingSpecialization(){
+      return Object.keys(STAGE_LEVEL).find(stage => this.level >= STAGE_LEVEL[stage] && !this[stage + "Path"] && SPECIALIZATIONS[this.def.id]?.[stage]);
+    }
+    chooseSpecialization(stage, id){
+      if (!Object.hasOwn(STAGE_LEVEL, stage) || this.level < STAGE_LEVEL[stage] || this[stage + "Path"]) return false;
+      if (!SPECIALIZATIONS[this.def.id]?.[stage]?.some(p => p.id === id)) return false;
+      this[stage + "Path"] = id;
+      if (stage === "basic" && this.def.id === "archer") this.archerSpecialization = id;
+      return true;
+    }
     canChooseArcherPath(){
       return this.def.id === "archer" && this.level >= ARCHER_SPECIALIZATION_LEVEL && !this.archerSpecialization;
     }
     chooseArcherPath(id){
       if (!this.canChooseArcherPath() || typeof id !== "string" || !Object.hasOwn(ARCHER_PATHS, id)) return false;
-      this.archerSpecialization = id;
-      return true;
+      return this.chooseSpecialization("basic", id);
     }
     maxNormalLevel(){ return CFG.TOWER_MAX_LEVEL; }
 
@@ -863,7 +883,7 @@ class Tower {
       const base = Math.max(1, this.baseRange);
       const mul = this.peelMul("rng");
       const bonus = (base - 1) * mul;
-      return Math.max(1, 1 + bonus);
+      return Math.max(1, 1 + bonus) + (this.basicPath === "reach" ? 0.55 : 0);
     }
 
     canUpgrade(){
@@ -894,7 +914,7 @@ class Tower {
     manaGainOnHit(){
       if (this.maxMana <= 0) return;
       const gainMult = this._manaGainTempMul || 1;
-      this.mana += this.manaOnHit * gainMult;
+      this.mana += this.manaOnHit * gainMult * manaRate(this);
       this.mana = clamp(this.mana, 0, this.maxMana);
     }
 
@@ -957,7 +977,7 @@ class Tower {
       if (this.def.id === "peel") return 0;
       const avgAD = (this.AD[0] + this.AD[1]) / 2;
       let phys = avgAD * this.perks.adMul * this.peelMul("ad");
-      let mag = (this.magicBonus || 0) * this.perks.magMul * this.peelMul("mag");
+      let mag = (this.magicBonus || 0) * this.perks.magMul * this.peelMul("mag") * (this.basicPath === "charged" ? 1.18 : 1);
 
       if(this.def.id==="breaker") phys += breakerArmorBonus(enemy.armor);
 
@@ -1171,7 +1191,7 @@ class Tower {
       if (!first) return;
 
       const power = peelBuffPower(this);
-      const duration = this.level + 2;
+      const duration = (this.level + 2) * (this.basicPath === "link" ? 1.25 : 1);
       const colorMap = {
         ad: "rgba(239,68,68,0.95)",
         as: "rgba(34,197,94,0.95)",
@@ -1186,7 +1206,7 @@ class Tower {
       };
       const color = colorMap[buffType] || "rgba(14,165,233,0.95)";
       const shape = shapeMap[buffType] || "circle";
-      const totalHops = bounce;
+      const totalHops = bounce + (skillReady && this.skillPath === "surplus" ? 2 : 0);
       const launchFinalReturn = (fromTower) => {
         if (!fromTower || fromTower === this) return;
         if (!game.towers.includes(fromTower) || !game.towers.includes(this)) return;
@@ -1304,7 +1324,7 @@ class Tower {
       // Primary mana
       if(this.maxMana>0){
         const gainMult = this._manaGainTempMul || 1;
-        this.mana += this.manaRegen * gainMult * dt;
+        this.mana += this.manaRegen * gainMult * manaRate(this) * dt;
         this.mana = clamp(this.mana, 0, this.maxMana);
       }
 
@@ -1414,7 +1434,7 @@ class Tower {
 
       if (this.def.id === "mage") {
         this.forceChainAll = false;
-        this.prestigeActive = prestigeDurationFor("mage");
+        this.prestigeActive = prestigeDurationFor("mage") * (this.skillPath === "flow" ? 1.15 : 1);
         return true;
       }
 
@@ -1574,9 +1594,9 @@ class Tower {
       const fireOnce = (skillResLocal, targetEnemy) => {
         const target = targetEnemy || enemy;
         let pPhys=phys;
-        let pMag=mag;
+        let pMag=mag * (this.basicPath === "charged" ? 1.18 : 1);
         const poisonAutoAmount = (this.def.id === "poison")
-          ? poisonFromShotValue(this, pPhys, pMag)
+          ? poisonFromShotValue(this, pPhys, pMag) * (this.basicPath === "venom" ? 1.20 : 1)
           : 0;
 
         if(skillResLocal?.bonusPhysicalMultiplier) pPhys *= skillResLocal.bonusPhysicalMultiplier;
@@ -1675,7 +1695,7 @@ class Tower {
             // Blizzard: auto attacks always apply slow
             if (this.def.id === "blizzard") {
               const bp = blizzardSlowProfile(this);
-              hitEnemy.applySlow(bp.slowPct, bp.duration, srcTower);
+              hitEnemy.applySlow(bp.slowPct, bp.duration * (this.basicPath === "rime" ? 1.35 : 1), srcTower);
 
               if (this.prestigeActive > 0 && hitEnemy.frostbiteTime <= 0 && hitEnemy.frostbiteDotTime <= 0) {
                 const dur = 3.0;
@@ -1686,7 +1706,7 @@ class Tower {
 
             // Sniper: mini-stun (0.1s %100 slow)
             if (this.def.id === "sniper") {
-              hitEnemy.applySlow(1.0, 0.10, srcTower);
+              hitEnemy.applySlow(1.0, this.basicPath === "pin" ? 0.18 : 0.10, srcTower);
               game.effects.push(acquireEffectLine(this.x, this.y, hitEnemy.x, hitEnemy.y, 0.10, "rgba(248,250,252,0.92)", 2));
             }
 
@@ -1699,8 +1719,8 @@ class Tower {
               const rr2 = radiusTiles * radiusTiles;
               const chainMult = Math.min(multiplier, 0.99);
               let prevDealtCap = Math.max(0, dealt);
-              let chainRawMag = pMag * chainMult;
-              const hopDelay = clamp(0.17 / Math.max(0.25, this.AS), 0.03, 0.22);
+              let chainRawMag = mag * chainMult;
+              const hopDelay = mageChainHopDelay(this);
 
               const doHop = () => {
                 if (remaining <= 0 || !current || current.reachedExit) return;

@@ -305,4 +305,4 @@ class GameMap {
   }
 }
 
-export { buildSMap, MAP_POOL, GameMap };
+export { buildSMap, MAP_POOL, MAP_CODE_X, MAP_CODE_Y, GameMap };

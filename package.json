@@ -2,9 +2,10 @@
   "name": "armtd",
   "private": true,
   "type": "module",
-  "version": "0.6.34",
+  "version": "0.6.35",
   "scripts": {
     "balance": "node tools/balance.mjs",
+    "check:combat": "node tools/check_combat.mjs",
     "check:balance": "node tools/check_balance.mjs",
     "check:syntax": "node tools/check_syntax.mjs",
     "check:phase2": "node tools/check_phase2.mjs",
