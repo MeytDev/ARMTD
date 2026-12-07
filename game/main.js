@@ -28,7 +28,9 @@ import {
   SPECIAL_RARITY_UPGRADE_MAX_LEVEL
 } from "./towers.js";
 import { isDevToolsEnabled } from "./devtools.js";
-import { ARCHER_PATHS, ARCHER_SPECIALIZATION_LEVEL } from "./archer_specialization.js";
+import { SPECIALIZATIONS } from "./specializations.js";
+import { drawEnemyBody, enemyRadius } from "./enemy_art.js";
+import { statValue } from "./tower_text.js";
 import { FIRST_BOSS_WAVE, FIRST_BOSS_BRIEFING } from "./enemies.js";
 
 const RUN_SAVE_KEY = "armtd_run_save_v1";
@@ -995,12 +997,15 @@ function validateMapEditorState(){
   if (mapEditorState.spawn && mapEditorState.core && mapEditorState.spawn.x === mapEditorState.core.x && mapEditorState.spawn.y === mapEditorState.core.y) {
     issues.push("Spawn and Core cannot be on the same tile.");
   }
-  if (mapEditorState.spawn && mapEditorState.core && !mapEditorConnected()) {
+  const connected = mapEditorState.spawn && mapEditorState.core && mapEditorConnected();
+  if (mapEditorState.spawn && mapEditorState.core && !connected) {
     issues.push("Spawn and Core must be connected by passable tiles.");
   }
   const mapDef = buildMapDefFromEditor();
+  mapEditorState.route = [];
   if (mapDef) {
     const gameMap = new GameMap(mapDef);
+    mapEditorState.route = connected ? gameMap.path : [];
     if (!Array.isArray(gameMap.path) || gameMap.path.length < 2) {
       issues.push("Path resolver could not build a valid route.");
     }
@@ -1018,7 +1023,7 @@ function refreshMapEditorStatus(){
     setMapEditorStatus(v.issues[0], true);
     return v;
   }
-  setMapEditorStatus(`Ready • Path cells: ${v.pathCount} • Playable route found.`, false);
+  setMapEditorStatus(`Ready · ${v.pathCount} painted path cells · ${mapEditorState.route.length - 1} steps from spawn to core.`, false);
   return v;
 }
 
@@ -1064,6 +1069,25 @@ function renderMapEditor(){
     }
   }
 
+  const route = mapEditorState.route || [];
+  if (route.length > 1) {
+    ctx.strokeStyle = "#b4f7d2";
+    ctx.lineWidth = Math.max(2, m.cell * .075);
+    ctx.beginPath();
+    route.forEach(({ x, y }, i) => {
+      const px = m.ox + (x + .5) * m.cell, py = m.oy + (y + .5) * m.cell;
+      if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py);
+    });
+    ctx.stroke();
+    ctx.fillStyle = "#dbffea";
+    for (let i = 2; i < route.length; i += 3) {
+      const a = route[i - 1], b = route[i], dx = b.x - a.x, dy = b.y - a.y;
+      ctx.save(); ctx.translate(m.ox + (a.x + .5 + dx * .5) * m.cell, m.oy + (a.y + .5 + dy * .5) * m.cell);
+      ctx.rotate(Math.atan2(dy, dx)); ctx.beginPath();
+      ctx.moveTo(.16 * m.cell, 0); ctx.lineTo(-.1 * m.cell, -.13 * m.cell); ctx.lineTo(-.1 * m.cell, .13 * m.cell);
+      ctx.closePath(); ctx.fill(); ctx.restore();
+    }
+  }
   const drawMarker = (pos, text, color) => {
     const px = m.ox + pos.x * m.cell;
     const py = m.oy + pos.y * m.cell;
@@ -1263,8 +1287,7 @@ const MENU_CODEX_DETAIL_DATA = {
       { k: "Prestige", v: "For 16.2s, all Archers gain Attack Speed x5.20." }
     ],
     notes: [
-      `At level ${ARCHER_SPECIALIZATION_LEVEL}, choose your Special Upgrade first. Your free, permanent specialization is then available in the selected tower panel.`,
-      ...Object.values(ARCHER_PATHS).map(path => `${path.name}. ${path.description}`)
+      "Choose a lane that gives the Archer several shots at the same target or lines enemies up behind it."
     ]
   },
   "tower:mage": {
@@ -1302,7 +1325,7 @@ const MENU_CODEX_DETAIL_DATA = {
     rows: [
       { k: "Auto", v: "Applies slow every hit to shape enemy path tempo." },
       { k: "Skill", v: "Frost pulse adds area slow plus magic pressure." },
-      { k: "Prestige", v: "For 18.6s, Frost Pulse roots an unfrozen enemy for 3.0s and applies Frostbite DOT." }
+      { k: "Prestige", v: "For 18.6s, direct hits root an unfrozen target for 3.0s and apply Frostbite DOT." }
     ],
     notes: [
       "Core crowd-control pick.",
@@ -1495,13 +1518,6 @@ const MENU_CODEX_LINEAR_IDS = [
   ...MENU_CODEX_IDS_BY_TAB.effect
 ];
 
-const CODEX_MOB_PALETTE = {
-  runner: { bright: "rgba(251,207,232,0.96)", mid: "rgba(236,72,153,0.90)", deep: "rgba(131,24,67,0.96)", rim: "rgba(251,113,133,0.92)" },
-  tank: { bright: "rgba(241,245,249,0.96)", mid: "rgba(148,163,184,0.90)", deep: "rgba(51,65,85,0.96)", rim: "rgba(226,232,240,0.92)" },
-  siphon: { bright: "rgba(186,230,253,0.97)", mid: "rgba(14,165,233,0.90)", deep: "rgba(12,74,110,0.96)", rim: "rgba(125,211,252,0.92)" },
-  boss: { bright: "rgba(255,248,178,0.98)", mid: "rgba(250,204,21,0.92)", deep: "rgba(133,77,14,0.96)", rim: "rgba(254,240,138,0.95)" }
-};
-
 function getMenuCodexEntry(id){
   const key = String(id || "").trim();
   if (MENU_CODEX_DETAIL_DATA[key]) return MENU_CODEX_DETAIL_DATA[key];
@@ -1671,7 +1687,7 @@ function drawCodexMobPreview(mobType, affixId = null){
   const ctx = menuCodexDetailCanvas.getContext("2d");
   if (!ctx) return;
   const { w, h } = sizeInfo;
-  const palette = CODEX_MOB_PALETTE[mobType] || CODEX_MOB_PALETTE.runner;
+
 
   ctx.clearRect(0, 0, w, h);
   const bg = ctx.createLinearGradient(0, 0, w, h);
@@ -1682,50 +1698,8 @@ function drawCodexMobPreview(mobType, affixId = null){
 
   const cx = w * 0.54;
   const cy = h * 0.56;
-  const radius = Math.min(w, h) * (mobType === "boss" ? 0.19 : 0.16);
-
-  if (mobType === "siphon") {
-    ctx.strokeStyle = "rgba(14,165,233,0.28)";
-    ctx.lineWidth = Math.max(2, radius * 0.14);
-    ctx.beginPath();
-    ctx.arc(cx, cy, radius * 2.35, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-
-  const shadowY = cy + radius * 1.02;
-  ctx.fillStyle = "rgba(0,0,0,0.30)";
-  ctx.beginPath();
-  ctx.ellipse(cx, shadowY, radius * 0.95, radius * 0.36, 0, 0, Math.PI * 2);
-  ctx.fill();
-
-  const orb = ctx.createRadialGradient(
-    cx - radius * 0.40, cy - radius * 0.45, radius * 0.12,
-    cx, cy, radius * 1.06
-  );
-  orb.addColorStop(0.00, palette.bright);
-  orb.addColorStop(0.30, palette.mid);
-  orb.addColorStop(1.00, palette.deep);
-  ctx.fillStyle = orb;
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.fill();
-
-  ctx.strokeStyle = "rgba(15,23,42,0.88)";
-  ctx.lineWidth = Math.max(2, radius * 0.17);
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-  ctx.stroke();
-
-  ctx.strokeStyle = palette.rim;
-  ctx.lineWidth = Math.max(1, radius * 0.09);
-  ctx.beginPath();
-  ctx.arc(cx, cy, radius * 0.94, -0.20, Math.PI * 1.54);
-  ctx.stroke();
-
-  ctx.fillStyle = "rgba(255,255,255,0.72)";
-  ctx.beginPath();
-  ctx.ellipse(cx - radius * 0.36, cy - radius * 0.34, radius * 0.28, radius * 0.17, -0.42, 0, Math.PI * 2);
-  ctx.fill();
+  const radius = enemyRadius(mobType, Math.min(w, h) * .7);
+  drawEnemyBody(ctx, mobType, cx, cy, radius);
 
   const hpW = radius * 2.0;
   const hpX = cx - hpW * 0.5;
@@ -1807,13 +1781,31 @@ function openMenuCodexDetail(id){
   setActiveCodexTab(getCodexTabFromId(id));
   if (menuCodexDetailType) menuCodexDetailType.textContent = entry.group || "Codex";
   menuCodexDetailTitle.textContent = entry.title || "Codex Detail";
+  const tower = id.startsWith("tower:") && CONTENT_REGISTRY.towers.get(id.slice(6));
+  const base = tower && { def: tower, level: 1, magicBonus: tower.base.MD, perks: { magMul: 1, dmgMul: 1 } };
+  const detailValue = row => {
+    if (!tower) return escapeHtml(row.v || "");
+    if (row.k === "Skill" && tower.skillDesc) return tower.skillDesc(base, statValue);
+    if (row.k === "Auto" && typeof tower.autoAttackDesc === "function")
+      return tower.autoAttackDesc(base, statValue);
+    return escapeHtml(row.v || "");
+  };
   menuCodexDetailRows.innerHTML = (entry.rows || []).map((row) => `
     <div class="menuCodexDetailRow">
       <div class="k">${escapeHtml(row.k || "")}:</div>
-      <div class="v">${escapeHtml(row.v || "")}</div>
+      <div class="v">${detailValue(row)}</div>
     </div>
   `).join("");
   menuCodexDetailNotes.innerHTML = (entry.notes || []).map((note) => `<li>${escapeHtml(note)}</li>`).join("");
+  const paths = tower && SPECIALIZATIONS[tower.id];
+  if (paths) {
+    for (const [stage, choices] of Object.entries(paths)) {
+      const level = stage === "basic" ? 5 : 15;
+      const detail = document.createElement("li");
+      detail.textContent = "Level " + level + " · After your Special Upgrade, choose one: " + choices.map(p => p.name + " — " + p.description).join(" / ");
+      menuCodexDetailNotes.appendChild(detail);
+    }
+  }
   renderMenuCodexVisual(entry);
   updateCodexPagerState();
   bodyEl.classList.add("menuCodexDetailOpen");
@@ -1898,7 +1890,16 @@ function bindMenuCodex(){
     if (!activeMenuCodexId) return;
     const entry = getMenuCodexEntry(activeMenuCodexId);
     if (!entry) return;
-    renderMenuCodexVisual(entry);
+    const paths = tower && SPECIALIZATIONS[tower.id];
+  if (paths) {
+    for (const [stage, choices] of Object.entries(paths)) {
+      const level = stage === "basic" ? 5 : 15;
+      const detail = document.createElement("li");
+      detail.textContent = "Level " + level + " · After your Special Upgrade, choose one: " + choices.map(p => p.name + " — " + p.description).join(" / ");
+      menuCodexDetailNotes.appendChild(detail);
+    }
+  }
+  renderMenuCodexVisual(entry);
   });
 }
 
@@ -2844,6 +2845,12 @@ function renderMenuPatchNotes(){
       "The defeat screen identifies the enemy that broke through and how much health it had left."
     ]
   });
+  patchHistory.push({ version: "0.6.35", notes: [
+    "Every tower chooses a permanent basic specialization at level 5 and a skill specialization at level 15, after its Special Upgrade.",
+    "Open the damage meter to inspect individual towers. Switch off projectiles to see your layout during battle or after defeat.",
+    "Crowded fights use lighter effects. Enemies have distinct silhouettes and Frostbite marks frozen targets.",
+    "The map editor previews the route enemies actually walk."
+  ] });
   const orderedPatchHistory = [...patchHistory].reverse();
   const rewardClaimed = hasStartGoldRewardClaimed();
   const tutorialSteps = Array.isArray(settings?.tutorial?.completedStepIds) ? settings.tutorial.completedStepIds : [];
@@ -2985,7 +2992,7 @@ function renderMapSelect(){
         <div class="mapCardShade"></div>
         ${wipBadge}
         <div class="mapCardName">${escapeHtml(entry.title)}</div>
-        <div class="mapCardTarget">Target Wave: ${targetWave}</div>
+        <div class="mapCardTarget">Target Wave: ${targetWave}${entry.challenge ? " · " + escapeHtml(entry.challenge) : ""}</div>
         <div class="mapCardStars">
           ${renderStarNode("star5", star5, 5, targetWave)}
           ${renderStarNode("star2", star2, 2, targetWave)}

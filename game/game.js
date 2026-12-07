@@ -17,7 +17,10 @@ import {
 } from "./towers.js";
 import { openModal, closeModal, isModalOpen } from "./ui.js";
 import { createGameUiAdapter } from "./ui_adapter.js";
-import { ARCHER_SPECIALIZATION_LEVEL, focusBonusPercent } from "./archer_specialization.js";
+import { SPECIALIZATIONS, chosenPath, manaRate } from "./specializations.js";
+import { drawEnemyBody, drawFrostbite, enemyRadius } from "./enemy_art.js";
+import { statValue } from "./tower_text.js";
+import { focusBonusPercent } from "./archer_specialization.js";
 import { SpatialIndex } from "./spatial_index.js";
 import { CONTENT_REGISTRY } from "./content_registry.js";
 import { GAME_EVENTS, createEventBus } from "./events.js";
@@ -31,9 +34,12 @@ import {
 // Render cadence must not change combat outcomes. The step budget deliberately
 // limits catch-up after a suspended tab, while preserving all time inside an
 // ordinary delayed frame.
+const CROWDED_VISUAL_BUDGETS = { rings: 5, effects: 18, floaters: 18, attackFlashes: 6, centerQueue: 6 };
 const SIMULATION_STEP_SEC = 1 / 60;
 const MAX_FRAME_DELTA_SEC = 0.25;
 const MAX_SIMULATION_STEPS_PER_FRAME = 30;
+// Highest dev-tools speed is 10x; leave headroom so no game time is dropped.
+const MAX_SIMULATION_SUBSTEPS_PER_UPDATE = 12;
 const MAX_SPAWNS_PER_WAVE_STEP = 64;
 const VISUAL_BUDGETS = Object.freeze({
   effects: 320,
@@ -105,7 +111,7 @@ const PEEL_BUFF_INFO = {
 
 // Versioning: patch (right) for every update, minor (middle) for big updates.
 // Major (left) is increased manually.
-const GAME_VERSION = "0.6.34";
+const GAME_VERSION = "0.6.35";
 const START_GOLD_BASE = 150;
 const START_GOLD_REWARD_KEY = "armtd_start_gold_reward_v1";
 const START_CORE_HP = 25;
@@ -785,7 +791,7 @@ class Game {
     // A short-lived, render-only record made when a tower fires. It is kept in
     // a fixed-size buffer so high attack speed cannot grow transient memory.
     spawnAttackFlash(tower, target, visual = {}, isCritical = false){
-      if (!tower || !target) return;
+      if (!tower || !target || this.simpleProjectiles) return;
       const limit = this.getVisualBudget("attackFlashes");
       if (limit <= 0) return;
 
@@ -975,10 +981,18 @@ class Game {
       });
     }
 
-    recordDamage(amount, sourceTower=null, overkill=0){
+    recordDamage(amount, sourceTower=null, overkill=0, contributors=null){
       const dealt = clampNumber(amount, 0, 0);
       const excess = clampNumber(overkill, 0, 0);
       if (dealt <= 0 && excess <= 0) return;
+      let totalStacks = 0;
+      if (contributors?.size > 1) for (const stacks of contributors.values()) totalStacks += stacks;
+      if (totalStacks > 0) {
+        for (const [tower, stacks] of contributors) {
+          const share = stacks / totalStacks;
+          this.creditTowerDamage(tower, dealt * share, excess * share, true);
+        }
+      } else if (sourceTower) this.creditTowerDamage(sourceTower, dealt, excess, !!contributors);
       this.runStats.totalDamage += dealt;
       this.runStats.totalOverkill += excess;
       this.runStats.maxSingleHit = Math.max(this.runStats.maxSingleHit, dealt);
@@ -995,6 +1009,12 @@ class Game {
         this.lifetimeStats.towerOverkill[towerId] += excess;
       }
       this.persistLifetimeStats();
+    }
+
+    creditTowerDamage(tower, dealt, excess, pooledPoison){
+      this.damageWindow?.add(tower, this.simTime, dealt);
+      tower.overkillDealt = (tower.overkillDealt || 0) + excess;
+      if (pooledPoison) tower.damageDealt = (tower.damageDealt || 0) + dealt;
     }
 
     recordKill(sourceTower=null){
@@ -1140,6 +1160,8 @@ class Game {
         spentGold: Math.floor(boundedNumber(tower.spentGold, 0, MAX_SAVE_NUMBER, tower.def.cost || 0)),
         cooldown: boundedNumber(tower.cooldown, 0, 60, 0),
         damageDealt: boundedNumber(tower.damageDealt, 0, MAX_SAVE_NUMBER, 0),
+        overkillDealt: boundedNumber(tower.overkillDealt, 0, MAX_SAVE_NUMBER, 0),
+        partialOverkill: !!tower.partialOverkill,
         kills: Math.floor(boundedNumber(tower.kills, 0, MAX_SAVE_NUMBER, 0)),
         AD: [
           Math.floor(clampNumber(tower.AD?.[0], 1, tower.def.base?.AD?.[0] ?? 1)),
@@ -1168,6 +1190,8 @@ class Game {
         forceChainAll: !!tower.forceChainAll,
         cleaveAll: !!tower.cleaveAll,
         targetMode: normalizeTargetMode(tower.targetMode),
+        basicPath: tower.basicPath,
+        skillPath: tower.skillPath,
         ...(tower.archerSpecialization ? { archerSpecialization: tower.archerSpecialization } : {}),
         secondaryLevel: Math.floor(boundedNumber(tower.secondaryLevel, 0, MAX_SAVE_WAVE, 0)),
         perks: {
@@ -1193,10 +1217,13 @@ class Game {
 
       const tower = new Tower(def, gx, gy, this);
       tower.level = Math.floor(boundedNumber(raw.level, 1, CFG.PRESTIGE_LEVEL, 1));
-      tower.chooseArcherPath(raw.archerSpecialization);
+      tower.chooseSpecialization("basic", raw.basicPath ?? raw.archerSpecialization);
+      tower.chooseSpecialization("skill", raw.skillPath);
       tower.spentGold = Math.floor(boundedNumber(raw.spentGold, 0, MAX_SAVE_NUMBER, def.cost || 0));
       tower.cooldown = boundedNumber(raw.cooldown, 0, 60, 0);
       tower.damageDealt = boundedNumber(raw.damageDealt, 0, MAX_SAVE_NUMBER, 0);
+      tower.overkillDealt = boundedNumber(raw.overkillDealt, 0, MAX_SAVE_NUMBER, 0);
+      tower.partialOverkill = !!raw.partialOverkill || (raw.overkillDealt == null && tower.damageDealt > 0);
       tower.kills = Math.floor(boundedNumber(raw.kills, 0, MAX_SAVE_NUMBER, 0));
       const adLow = Math.floor(boundedNumber(raw.AD?.[0], 1, MAX_SAVE_NUMBER, def.base.AD[0]));
       const adHigh = Math.floor(boundedNumber(raw.AD?.[1], adLow, MAX_SAVE_NUMBER, def.base.AD[1]));
@@ -1900,16 +1927,23 @@ class Game {
     towerAtGrid(gx,gy){
       return this.towers.find(t => this.towerOccupies(t, gx, gy)) || null;
     }
+    selectTowerInstance(tower){
+      const payload = { towerId: tower.def.id, gx: tower.gx, gy: tower.gy, level: tower.level };
+      if (!this.canRunTutorialAction("canvas_select_tower", payload)) return;
+      this.clearPlacement();
+      this.selectedTowerInstance = tower;
+      this.selectedEnemy = null;
+      this.notifyTutorialAction("canvas_select_tower", payload);
+      this.refreshUI(true);
+    }
     enemyAtCanvas(mx,my){
-      const r=this.tileSize*0.30;
-      const r2=r*r;
       for(let i=this.enemies.length-1;i>=0;i--){
         const e=this.enemies[i];
         if(e.dead || e.reachedExit) continue;
         const ex=this.offsetX + e.x*this.tileSize;
         const ey=this.offsetY + e.y*this.tileSize;
         const dx=mx-ex, dy=my-ey;
-        if(dx*dx+dy*dy <= r2) return e;
+        if(dx*dx+dy*dy <= Math.max(this.tileSize * .24, enemyRadius(e.typeId, this.tileSize)) ** 2) return e;
       }
       return null;
     }
@@ -2034,22 +2068,7 @@ class Game {
 
         const clickedTower=this.towerAtGrid(g.x,g.y);
         if(clickedTower){
-          if (!this.canRunTutorialAction("canvas_select_tower", {
-            towerId: clickedTower.def?.id || null,
-            gx: clickedTower.gx,
-            gy: clickedTower.gy,
-            level: clickedTower.level
-          })) return;
-          this.selectedTowerInstance=clickedTower;
-          this.selectedEnemy=null;
-          this.clearPlacement();
-          this.notifyTutorialAction("canvas_select_tower", {
-            towerId: clickedTower.def?.id || null,
-            gx: clickedTower.gx,
-            gy: clickedTower.gy,
-            level: clickedTower.level
-          });
-          this.refreshUI(true);
+          this.selectTowerInstance(clickedTower);
           return;
         }
 
@@ -2127,6 +2146,28 @@ class Game {
       return { scriptedTutorialChoice, choices };
     }
 
+    openSpecialization(tower, resumeSpeed = this.gameSpeed){
+      const stage = tower.pendingSpecialization();
+      if (!stage || this.gameOver || this.winModalOpen) return;
+      const subject = stage === "basic" ? (tower.def.id === "peel" ? "Support Bolt" : "Auto Attack") : tower.def.skillName;
+      const choices = SPECIALIZATIONS[tower.def.id][stage].map(path => ({
+        id: path.id, title: path.name, body: path.description, type: path.type, color: path.color
+      }));
+      this.gameSpeed = 0;
+      this.syncSpeedUI(0);
+      openModal(tower.def.name + " · " + subject, "Choose one free, permanent specialization for this tower.", choices, choice => {
+        if (!tower.chooseSpecialization(stage, choice.id)) return;
+        this.logEvent(tower.def.name + " specialized in " + choice.title + ".");
+        closeModal();
+        if (tower.pendingSpecialization()) this.openSpecialization(tower, resumeSpeed);
+        else {
+          this.gameSpeed = resumeSpeed;
+          this.syncSpeedUI(resumeSpeed);
+        }
+        this.refreshUI(true);
+      });
+    }
+
     openMilestoneModal(tower){
       const tier = milestoneTier(tower.level);
       if (!tier) return;
@@ -2140,8 +2181,8 @@ class Game {
       const { choices, scriptedTutorialChoice } = this.rollMilestoneChoices(tower, tier);
       openModal(
         `${tower.def.name} - Lv ${tower.level} Special Upgrade <span class="tierBadge">Tier ${tier}</span>`,
-        tower.canChooseArcherPath() && tower.level === ARCHER_SPECIALIZATION_LEVEL
-          ? "Choose one Special Upgrade. Afterwards, pick a free specialization in the tower panel whenever you’re ready."
+        tower.pendingSpecialization()
+          ? "Choose your Special Upgrade first. A permanent specialization follows."
           : "Choose 1 option.",
         choices,
         (choice) => {
@@ -2149,8 +2190,12 @@ class Game {
           choice.apply(tower);
           if (scriptedTutorialChoice) this.tutorialSpecialChoicePending = false;
           closeModal();
-          this.gameSpeed = this.prevSpeedBeforeModal;
-          this.syncSpeedUI(this.gameSpeed);
+          const resumeSpeed = this.prevSpeedBeforeModal;
+          if (tower.pendingSpecialization()) this.openSpecialization(tower, resumeSpeed);
+          else {
+            this.gameSpeed = resumeSpeed;
+            this.syncSpeedUI(resumeSpeed);
+          }
           this.refreshUI(true);
           this.emitGameEvent(GAME_EVENTS.TOWER_SPECIAL_UPGRADE_CHOSEN, {
             towerId: tower.def?.id || null,
@@ -2159,6 +2204,7 @@ class Game {
             rarityId: String(choice?.rarityId || "common"),
             title: String(choice?.title || "")
           });
+
         },
         (choice) => {
           this.hoverSpecialChoice = choice || null;
@@ -2175,6 +2221,7 @@ class Game {
       if(this.gameOver) return;
       this.hideWinModal();
       this.gameOver=true;
+      this.inspectProjectiles = false;
       this.gameOverInspectMode = false;
       this.clearPlacement();
       this.clearSelection();
@@ -2270,11 +2317,24 @@ class Game {
       this.refreshUI(true);
     }
 
+    projectilesVisible(){
+      return this.gameOver ? this.inspectProjectiles === true : this.showProjectiles !== false;
+    }
+
+    updateVisualLoad(fps){
+      const crowded = (this.towers.length >= 20 && this.enemies.length >= 18) || this.projectiles.length >= 60 || this.effects.length >= 90 || this.floaters.length >= 90;
+      if (crowded || (this.started && fps > 0 && fps < 43)) this.visualRecoveryFrames = 100;
+      else if (this.visualRecoveryFrames > 0 && (fps >= 52 || !this.started)) this.visualRecoveryFrames--;
+      this.compactCombat = crowded || this.visualRecoveryFrames > 0;
+      this.simpleProjectiles = this.compactCombat || this.isLowEffectsEnabled() || !this.projectilesVisible();
+    }
+
     isLowEffectsEnabled(){
       if (typeof window === "undefined") return false;
       if (window.__armtdLowEffects === true) return true;
       try {
-        return !!window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+        this.motionQuery ??= window.matchMedia?.("(prefers-reduced-motion: reduce)");
+        return !!this.motionQuery?.matches;
       } catch (_) {
         return false;
       }
@@ -2282,6 +2342,7 @@ class Game {
 
     getVisualBudget(kind){
       const base = VISUAL_BUDGETS[kind] || 0;
+      if (this.compactCombat) return Math.min(base, CROWDED_VISUAL_BUDGETS[kind] ?? base);
       return this.isLowEffectsEnabled() ? Math.max(1, Math.ceil(base * 0.5)) : base;
     }
 
@@ -2290,17 +2351,12 @@ class Game {
       const trimPooled = (items, limit, release, kind, canDrop = () => true) => {
         if (!Array.isArray(items) || items.length <= limit) return;
         let overflow = items.length - limit;
-        for (let i = 0; i < items.length && overflow > 0;) {
-          const item = items[i];
-          if (!canDrop(item)) {
-            i += 1;
-            continue;
-          }
-          items.splice(i, 1);
-          if (typeof release === "function") release(item);
-          dropped[kind] = (dropped[kind] || 0) + 1;
+        compactInPlace(items, item => {
+          if (overflow <= 0 || !canDrop(item)) return true;
           overflow -= 1;
-        }
+          dropped[kind] = (dropped[kind] || 0) + 1;
+          return false;
+        }, release);
       };
       trimPooled(
         this.effects,
@@ -2347,8 +2403,50 @@ class Game {
         }
       }
 
-      const sdt = dt * this.gameSpeed;
-      if(sdt <= 0) return;
+      const scaledDt = dt * this.gameSpeed;
+      if(scaledDt <= 0) return;
+      // Game speed changes how many fixed slices run, never their length:
+      // 3x runs three 1/60 s steps, so combat matches 1x step for step.
+      this._simStepAccumulator = Math.min(
+        (Number(this._simStepAccumulator) || 0) + scaledDt,
+        SIMULATION_STEP_SEC * MAX_SIMULATION_SUBSTEPS_PER_UPDATE
+      );
+      let substeps = 0;
+      while (this._simStepAccumulator + 1e-9 >= SIMULATION_STEP_SEC
+        && substeps < MAX_SIMULATION_SUBSTEPS_PER_UPDATE) {
+        this._simStepAccumulator -= SIMULATION_STEP_SEC;
+        substeps += 1;
+        this.stepSimulation(SIMULATION_STEP_SEC);
+        if (this.gameOver) return;
+      }
+      this.updateWallClockNotices(dt);
+    }
+
+    // Announcements stay readable at any game speed, so they use real time.
+    updateWallClockNotices(dt){
+      for (const c of this.centerQueue) {
+        if (!c._normalized) {
+          c.life = Math.max(2.0, c.life ?? 0);
+          c.delay = c.delay ?? 0;
+          c.maxLife = Math.max(c.maxLife ?? 0, c.life);
+          c._normalized = true;
+        }
+        c.delay = (c.delay ?? 0) - dt;
+        if ((c.delay ?? 0) < 0) c.life -= dt;
+      }
+      compactInPlace(this.centerQueue, c => (c.life ?? 0) > 0);
+      if (this.waveEndUplinkNotice) {
+        this.waveEndUplinkNotice.life -= dt;
+        if (this.waveEndUplinkNotice.life <= 0) this.waveEndUplinkNotice = null;
+      }
+      if (this.carepackageNotice) {
+        this.carepackageNotice.life -= dt;
+        const towerAlive = this.towers.includes(this.carepackageNotice.tower);
+        if (this.carepackageNotice.life <= 0 || !towerAlive) this.carepackageNotice = null;
+      }
+    }
+
+    stepSimulation(sdt){
       this.simTime = Math.max(0, Number(this.simTime) || 0) + sdt;
 
       this.autoQueueIfNeeded(sdt);
@@ -2427,7 +2525,7 @@ class Game {
       if (hasMageAura) {
         for (const m of this.towers) {
           if (m.def.id !== "mage" || m.prestigeActive <= 0) continue;
-          const aura = magePrestigeAuraProfile();
+          const aura = magePrestigeAuraProfile(m);
           const auraMul = aura.manaMultiplier;
           const auraRange = m.range + aura.rangeBonus;
           const inRange = this.getTowersInRange(m.x, m.y, auraRange, this._towerRangeScratch);
@@ -2471,20 +2569,6 @@ class Game {
       // Floaters
       for (const f of this.floaters) f.update(sdt);
       compactInPlace(this.floaters, f => !f.dead, releaseFloatingText);
-
-      // Center queue (delay destekli)
-      for (const c of this.centerQueue) {
-        // Keep announcement visibility independent from game speed.
-        if (!c._normalized) {
-          c.life = Math.max(2.0, c.life ?? 0);
-          c.delay = c.delay ?? 0;
-          c.maxLife = Math.max(c.maxLife ?? 0, c.life);
-          c._normalized = true;
-        }
-        c.delay = (c.delay ?? 0) - dt;
-        if ((c.delay ?? 0) < 0) c.life -= dt;
-      }
-      compactInPlace(this.centerQueue, c => (c.life ?? 0) > 0);
       this.trimTransientVisuals();
 
       if (this.nextWaveNowGoldBuff.timeLeft > 0) {
@@ -2511,16 +2595,6 @@ class Game {
 
       compactInPlace(this.enemies, e => !(e.dead || e.reachedExit));
       compactInPlace(this.wavesActive, w => !w.finished);
-
-      if (this.waveEndUplinkNotice) {
-        this.waveEndUplinkNotice.life -= dt;
-        if (this.waveEndUplinkNotice.life <= 0) this.waveEndUplinkNotice = null;
-      }
-      if (this.carepackageNotice) {
-        this.carepackageNotice.life -= dt;
-        const towerAlive = this.towers.includes(this.carepackageNotice.tower);
-        if (this.carepackageNotice.life <= 0 || !towerAlive) this.carepackageNotice = null;
-      }
 
       const waveActiveNow = this.isWaveActive();
       if (this._prevWaveActive && !waveActiveNow) {
@@ -2571,8 +2645,9 @@ class Game {
       ctx.translate(cx, cy);
 
       const tNow = performance.now() / 1000;
-      const isGold = (t.level >= CFG.TOWER_MAX_LEVEL);
-      const isPrestige = (t.level >= CFG.PRESTIGE_LEVEL);
+      const glow = !this.simpleProjectiles;
+      const isGold = glow && (t.level >= CFG.TOWER_MAX_LEVEL);
+      const isPrestige = glow && (t.level >= CFG.PRESTIGE_LEVEL);
 
       if (isPrestige) {
         const pulse = 0.55 + 0.45 * Math.sin(tNow * 5.0);
@@ -2777,7 +2852,7 @@ class Game {
       const isPrestige = level >= CFG.PRESTIGE_LEVEL;
 
       ctx.save();
-      ctx.shadowBlur = isPrestige ? 12 : 6;
+      ctx.shadowBlur = this.simpleProjectiles ? 0 : (isPrestige ? 12 : 6);
       ctx.shadowColor = isPrestige ? "rgba(96,165,250,0.72)" : "rgba(250,204,21,0.28)";
       ctx.fillStyle = color;
       ctx.strokeStyle = "rgba(15,23,42,0.95)";
@@ -3107,7 +3182,7 @@ class Game {
       if (!frontEnemy || frontProgress < 0.68) return;
 
       const intensity = clamp((frontProgress - 0.68) / 0.32, 0, 1);
-      const lowEffects = this.isLowEffectsEnabled();
+      const lowEffects = this.compactCombat || this.isLowEffectsEnabled();
       const pulse = lowEffects ? 0.72 : (0.52 + 0.48 * Math.sin(tNow * (5.5 + intensity * 4.0)));
       const coreX = this.offsetX + (this.map.exit.x + 0.5) * this.tileSize;
       const coreY = this.offsetY + (this.map.exit.y + 0.5) * this.tileSize;
@@ -3144,7 +3219,7 @@ class Game {
       const ay = this.offsetY + tower.y * this.tileSize;
       const bx = this.offsetX + target.x * this.tileSize;
       const by = this.offsetY + target.y * this.tileSize;
-      const lowEffects = this.isLowEffectsEnabled();
+      const lowEffects = this.compactCombat || this.isLowEffectsEnabled();
       const pulse = lowEffects ? 0.72 : (0.55 + 0.45 * Math.sin(tNow * 7.0));
 
       ctx.save();
@@ -3239,7 +3314,9 @@ class Game {
       const ctx=this.ctx;
       ctx.clearRect(0,0,this.cv.width,this.cv.height);
       const tNow = now();
-      const reducedEffects = this.isLowEffectsEnabled();
+      const reducedEffects = this.compactCombat || this.isLowEffectsEnabled();
+      const showShots = this.projectilesVisible();
+      const inspectClean = this.gameOver && !showShots;
       const staticMapLayer = this.ensureStaticMapCache();
       const baseOffsetX = this.offsetX;
       const baseOffsetY = this.offsetY;
@@ -3254,7 +3331,7 @@ class Game {
       } else {
         this.renderStaticMapLayer(ctx, this.offsetX, this.offsetY);
       }
-      this.drawCoreThreatIndicator(ctx, tNow);
+      if (!inspectClean) this.drawCoreThreatIndicator(ctx, tNow);
 
       // selected tower range
       if(this.selectedTowerInstance){
@@ -3275,7 +3352,7 @@ class Game {
         ctx.arc(cx,cy,t.range*this.tileSize,0,Math.PI*2);
         ctx.stroke();
         ctx.setLineDash([]);
-        this.drawSelectedTowerTargetAssist(ctx, t, tNow);
+        if (showShots) this.drawSelectedTowerTargetAssist(ctx, t, tNow);
       }
 
       if(this.selectedTowerDef && this.hoverGrid){
@@ -3342,7 +3419,7 @@ class Game {
 
       // rings
       const ringDrawStart = Math.max(0, this.rings.length - this.getVisualBudget("rings"));
-      for(let ringIndex = ringDrawStart; ringIndex < this.rings.length; ringIndex += 1){
+      for(let ringIndex = ringDrawStart; showShots && ringIndex < this.rings.length; ringIndex += 1){
         const r = this.rings[ringIndex];
         const cx=this.offsetX + r.x*this.tileSize;
         const cy=this.offsetY + r.y*this.tileSize;
@@ -3355,7 +3432,7 @@ class Game {
       }
 
       // peel buff links
-      for (const t of this.towers) {
+      if (showShots && !reducedEffects) for (const t of this.towers) {
         const buffs = t.peelBuffs ? Object.entries(t.peelBuffs).filter(([, b]) => b.time > 0) : [];
         if (!buffs.length) continue;
         for (let i = 0; i < buffs.length; i++) {
@@ -3420,7 +3497,7 @@ class Game {
         }
 
         // LV20+ aura
-        if (t.level >= CFG.TOWER_MAX_LEVEL) {
+        if (!reducedEffects && !inspectClean && t.level >= CFG.TOWER_MAX_LEVEL) {
           const isPrestige = t.level >= CFG.PRESTIGE_LEVEL;
           const pulse = 0.55 + 0.45 * Math.sin(tNow * (isPrestige ? 5.2 : 4.4));
           const alphaBase = isPrestige ? 0.14 : 0.10;
@@ -3434,7 +3511,7 @@ class Game {
           ctx.fill();
         }
 
-        const peelEntries = t.peelBuffs ? Object.entries(t.peelBuffs).filter(([, b]) => b.time > 0) : [];
+        const peelEntries = !reducedEffects && !inspectClean && t.peelBuffs ? Object.entries(t.peelBuffs).filter(([, b]) => b.time > 0) : [];
         if (peelEntries.length) {
           peelEntries.sort((a,b)=>a[0].localeCompare(b[0]));
           let idx = 0;
@@ -3465,6 +3542,18 @@ class Game {
 
         this.drawTowerIcon(ctx,t,cx,cy,this.tileSize*0.90*(t.size ?? 1));
 
+        if (t.basicPath) {
+          const path = chosenPath(t, "basic");
+          ctx.fillStyle = path.color;
+          ctx.fillRect(px + sizePx * .36, py + sizePx - 5, sizePx * .28, 3);
+          if (t === this.selectedTowerInstance) {
+            ctx.strokeStyle = path.color; ctx.lineWidth = 2;
+            ctx.strokeRect(px + 3, py + 3, sizePx - 6, sizePx - 6);
+          }
+        }
+        if (t.def.id === "blizzard" && t.prestigeActive > 0 && !inspectClean) {
+          drawFrostbite(ctx, cx, cy - sizePx * .25, sizePx * .4, true);
+        }
         towerOverlayQueue.push({ t, px, py, sizePx });
 
       }
@@ -3491,7 +3580,7 @@ class Game {
           ctx.lineWidth = 1.8;
           if (over100) {
             ctx.save();
-            ctx.shadowBlur = Math.max(8, rr * 2.4);
+            ctx.shadowBlur = reducedEffects ? 0 : Math.max(8, rr * 2.4);
             ctx.shadowColor = "rgba(34,197,94,0.72)";
           }
           ctx.beginPath();
@@ -3509,182 +3598,25 @@ class Game {
 
       // Render-only muzzle flashes: they deliberately sit behind enemies and
       // projectiles, so they communicate a shot without obscuring its target.
-      this.drawAttackFlashes(ctx, reducedEffects);
+      if (showShots && !reducedEffects) this.drawAttackFlashes(ctx, false);
 
       // enemies
       for(const e of this.enemies){
         const px=this.offsetX + e.x*this.tileSize;
         const py=this.offsetY + e.y*this.tileSize;
 
-        const hpScale = clamp((0.85 + Math.log2(Math.max(16, e.maxHP))/12) * 1.12, 0.95, 1.7);
-        const bossScale = e.isBoss ? 1.6 : 1.0;
-
-        const walkFreq = 4.0 + e.baseSpeed*2.5;
-        const walkAmp = 0.05 + e.baseSpeed*0.015;
-        const pulse = 1 + Math.sin((tNow - e.birthT)*walkFreq) * walkAmp;
-
-        const radius = this.tileSize * 0.23 * hpScale * bossScale * pulse;
-
-        if (e.typeId === "siphon") {
-          const auraR = CFG.MANA_BURN_AURA_RADIUS_TILES * this.tileSize;
-          ctx.strokeStyle = "rgba(14,165,233,0.30)";
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(px, py, auraR, 0, Math.PI*2);
-          ctx.stroke();
+        const radius = enemyRadius(e.typeId, this.tileSize);
+        const selected = this.selectedEnemy === e;
+        const next = this.map.path[e.pathIndex + 1];
+        const angle = next && e.typeId === "runner" ? Math.atan2(next.y + .5 - e.y, next.x + .5 - e.x) : 0;
+        drawEnemyBody(ctx, e.typeId, px, py, radius, angle);
+        if (e.frostbiteTime > 0 || e.frostbiteDotTime > 0) drawFrostbite(ctx, px, py, radius, e.frostbiteTime > 0);
+        if (selected && e.typeId === "siphon") {
+          ctx.strokeStyle = "#50cde3"; ctx.lineWidth = 1;
+          ctx.beginPath(); ctx.arc(px, py, CFG.MANA_BURN_AURA_RADIUS_TILES * this.tileSize, 0, Math.PI * 2); ctx.stroke();
         }
 
-        ctx.fillStyle="rgba(0,0,0,0.30)";
-        ctx.beginPath();
-        ctx.ellipse(px, py + radius*0.98, radius*0.92, radius*0.36, 0, 0, Math.PI*2);
-        ctx.fill();
-
-        const palette = e.isBoss
-          ? { bright:"rgba(255,248,178,0.98)", mid:"rgba(250,204,21,0.92)", deep:"rgba(133,77,14,0.96)", rim:"rgba(254,240,138,0.95)" }
-          : (e.typeId==="tank")
-            ? { bright:"rgba(241,245,249,0.95)", mid:"rgba(148,163,184,0.90)", deep:"rgba(51,65,85,0.95)", rim:"rgba(226,232,240,0.90)" }
-            : (e.typeId==="siphon")
-              ? { bright:"rgba(186,230,253,0.97)", mid:"rgba(14,165,233,0.92)", deep:"rgba(12,74,110,0.96)", rim:"rgba(125,211,252,0.92)" }
-              : { bright:"rgba(251,207,232,0.96)", mid:"rgba(236,72,153,0.90)", deep:"rgba(131,24,67,0.96)", rim:"rgba(251,113,133,0.90)" };
-
-        const bodyGrad = ctx.createRadialGradient(
-          px - radius*0.38, py - radius*0.40, radius*0.10,
-          px, py, radius*1.08
-        );
-        bodyGrad.addColorStop(0.00, palette.bright);
-        bodyGrad.addColorStop(0.22, palette.mid);
-        bodyGrad.addColorStop(0.66, palette.mid.replace(/[\d.]+\)$/,"0.78)"));
-        bodyGrad.addColorStop(1.00, palette.deep);
-
-        ctx.save();
-        ctx.beginPath();
-        ctx.arc(px, py, radius, 0, Math.PI*2);
-        ctx.clip();
-        ctx.fillStyle = bodyGrad;
-        ctx.fillRect(px - radius - 2, py - radius - 2, radius*2 + 4, radius*2 + 4);
-
-        const bounceGrad = ctx.createLinearGradient(px - radius*0.6, py - radius*0.2, px + radius*0.9, py + radius*0.8);
-        bounceGrad.addColorStop(0.00, "rgba(255,255,255,0.00)");
-        bounceGrad.addColorStop(0.65, "rgba(255,255,255,0.05)");
-        bounceGrad.addColorStop(1.00, "rgba(255,255,255,0.18)");
-        ctx.fillStyle = bounceGrad;
-        ctx.fillRect(px - radius - 2, py - radius - 2, radius*2 + 4, radius*2 + 4);
-
-        ctx.globalAlpha = 0.90;
-        ctx.fillStyle = "rgba(255,255,255,0.72)";
-        ctx.beginPath();
-        ctx.ellipse(px - radius*0.34, py - radius*0.36, radius*0.27, radius*0.18, -0.42, 0, Math.PI*2);
-        ctx.fill();
-        ctx.globalAlpha = 0.55;
-        ctx.fillStyle = "rgba(255,255,255,0.35)";
-        ctx.beginPath();
-        ctx.ellipse(px - radius*0.14, py - radius*0.16, radius*0.13, radius*0.08, -0.36, 0, Math.PI*2);
-        ctx.fill();
-
-        ctx.globalAlpha = 0.38;
-        ctx.fillStyle = "rgba(2,6,23,0.88)";
-        ctx.beginPath();
-        ctx.arc(px + radius*0.32, py + radius*0.28, radius*0.52, 0, Math.PI*2);
-        ctx.fill();
-        ctx.globalAlpha = 1;
-        ctx.restore();
-
-        // Each enemy type keeps the shared lighting treatment above, then gets
-        // a small silhouette cue that remains legible even in a crowded wave.
-        const lowEffects = reducedEffects;
-        const detailPulse = lowEffects ? 0.70 : (0.56 + 0.44 * Math.sin((tNow - e.birthT) * 5.4));
-        ctx.save();
-        ctx.translate(px, py);
-        ctx.lineJoin = "round";
-        ctx.lineCap = "round";
-        if (e.isBoss) {
-          const spin = lowEffects ? 0 : (tNow - e.birthT) * 0.65;
-          ctx.rotate(spin);
-          ctx.strokeStyle = `rgba(255,248,178,${0.72 + 0.22 * detailPulse})`;
-          ctx.lineWidth = Math.max(1.5, radius * 0.10);
-          for (let spike = 0; spike < 6; spike += 1) {
-            const angle = -Math.PI / 2 + (Math.PI * 2 * spike) / 6;
-            ctx.beginPath();
-            ctx.moveTo(Math.cos(angle) * radius * 0.62, Math.sin(angle) * radius * 0.62);
-            ctx.lineTo(Math.cos(angle) * radius * (0.92 + 0.10 * detailPulse), Math.sin(angle) * radius * (0.92 + 0.10 * detailPulse));
-            ctx.stroke();
-          }
-          ctx.fillStyle = "rgba(15,23,42,0.76)";
-          ctx.beginPath();
-          ctx.arc(0, 0, radius * 0.26, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(255,248,178,0.95)";
-          ctx.beginPath();
-          ctx.arc(0, 0, radius * 0.10, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (e.typeId === "tank") {
-          ctx.fillStyle = "rgba(15,23,42,0.38)";
-          ctx.strokeStyle = "rgba(226,232,240,0.78)";
-          ctx.lineWidth = Math.max(1.4, radius * 0.09);
-          ctx.beginPath();
-          for (let side = 0; side < 6; side += 1) {
-            const angle = -Math.PI / 2 + (Math.PI * 2 * side) / 6;
-            const x = Math.cos(angle) * radius * 0.68;
-            const y = Math.sin(angle) * radius * 0.68;
-            if (side === 0) ctx.moveTo(x, y);
-            else ctx.lineTo(x, y);
-          }
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-          ctx.fillStyle = "rgba(241,245,249,0.88)";
-          ctx.beginPath();
-          ctx.arc(0, 0, radius * 0.17, 0, Math.PI * 2);
-          ctx.fill();
-        } else if (e.typeId === "siphon") {
-          const spin = lowEffects ? 0 : (tNow - e.birthT) * 2.4;
-          ctx.rotate(spin);
-          ctx.strokeStyle = `rgba(186,230,253,${0.62 + 0.24 * detailPulse})`;
-          ctx.lineWidth = Math.max(1.25, radius * 0.075);
-          ctx.beginPath();
-          ctx.arc(0, 0, radius * 0.62, -0.30, Math.PI * 0.78);
-          ctx.arc(0, 0, radius * 0.62, Math.PI - 0.30, Math.PI * 1.78);
-          ctx.stroke();
-          ctx.fillStyle = "rgba(224,242,254,0.90)";
-          ctx.beginPath();
-          ctx.arc(0, 0, radius * 0.16, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.fillStyle = "rgba(2,132,199,0.94)";
-          ctx.beginPath();
-          ctx.arc(0, 0, radius * 0.07, 0, Math.PI * 2);
-          ctx.fill();
-        } else {
-          // Runners use a visor and speed chevrons instead of extra size, so
-          // their quick movement is recognizable without hiding the path.
-          ctx.strokeStyle = `rgba(253,242,248,${0.62 + 0.24 * detailPulse})`;
-          ctx.lineWidth = Math.max(1.2, radius * 0.085);
-          ctx.beginPath();
-          ctx.moveTo(-radius * 1.10, -radius * 0.30);
-          ctx.lineTo(-radius * 0.72, 0);
-          ctx.lineTo(-radius * 1.10, radius * 0.30);
-          ctx.moveTo(-radius * 0.78, -radius * 0.18);
-          ctx.lineTo(-radius * 0.52, 0);
-          ctx.lineTo(-radius * 0.78, radius * 0.18);
-          ctx.stroke();
-          ctx.fillStyle = "rgba(15,23,42,0.72)";
-          ctx.fillRect(-radius * 0.48, -radius * 0.22, radius * 0.96, radius * 0.31);
-          ctx.fillStyle = "rgba(251,207,232,0.94)";
-          ctx.fillRect(-radius * 0.28, -radius * 0.13, radius * 0.56, radius * 0.09);
-        }
-        ctx.restore();
-
-        ctx.lineWidth = Math.max(2, Math.floor(radius * 0.18));
-        ctx.strokeStyle = "rgba(15,23,42,0.88)";
-        ctx.beginPath();
-        ctx.arc(px, py, radius, 0, Math.PI*2);
-        ctx.stroke();
-        ctx.lineWidth = Math.max(1, Math.floor(radius * 0.09));
-        ctx.strokeStyle = palette.rim;
-        ctx.beginPath();
-        ctx.arc(px, py, radius*0.94, -0.20, Math.PI*1.54);
-        ctx.stroke();
-
-        if (e.isBoss && e.bossSkills) {
+        if (e.isBoss && e.bossSkills && !e.firstBossPhase && !inspectClean) {
           const activeSkills = Object.values(e.bossSkills).filter(s => s.active);
           if (activeSkills.length) {
             let i = 0;
@@ -3721,168 +3653,27 @@ class Game {
           }
         }
 
-        const primaryModifier = listEnemyModifiers(e)[0] || null;
-        if (primaryModifier) {
-          const iconY = py;
-          const iconSize = Math.max(8, Math.floor(radius*0.72));
-          const badgeR = iconSize * 0.78;
-          ctx.save();
-          ctx.shadowBlur = Math.max(6, badgeR * 1.8);
-          ctx.shadowColor = "rgba(255,255,255,0.45)";
-          ctx.fillStyle = "rgba(15,23,42,0.60)";
-          ctx.beginPath();
-          ctx.arc(px, iconY, badgeR, 0, Math.PI*2);
-          ctx.fill();
-          ctx.restore();
-          ctx.strokeStyle = "rgba(255,255,255,0.82)";
-          ctx.lineWidth = Math.max(1.6, badgeR * 0.12);
-          ctx.beginPath();
-          ctx.arc(px, iconY, badgeR, 0, Math.PI*2);
-          ctx.stroke();
-          if (primaryModifier.iconKind === "affix") {
-            this.drawAffixIcon(ctx, primaryModifier.iconId, px, iconY, iconSize);
-          } else {
-            this.drawStatusIcon(ctx, primaryModifier.iconId || "resist", px, iconY, iconSize * 0.95);
+        if (selected || (!reducedEffects && !inspectClean && e.isBoss)) {
+          const modifier = listEnemyModifiers(e)[0];
+          if (modifier) {
+            const y = py + radius * .65, x = px + radius * .85;
+            if (modifier.iconKind === "affix") this.drawAffixIcon(ctx, modifier.iconId, x, y, radius * .65);
+            else this.drawStatusIcon(ctx, modifier.iconId || "resist", x, y, radius * .65);
           }
         }
-
-        const zeroArmor = e.armor <= 0.01;
-        if (e.armorShredFlat > 0 || zeroArmor) {
-          const pulse = 0.55 + 0.45 * Math.sin((tNow - e.birthT) * 8.2);
-          const s = radius * (zeroArmor ? (0.70 + 0.08 * pulse) : 0.56);
-          const darkW = Math.max(3, radius * 0.16);
-          const brightW = Math.max(1.8, radius * 0.08);
-
-          ctx.save();
-          ctx.lineCap = "round";
-          ctx.lineJoin = "round";
-          ctx.shadowBlur = zeroArmor ? Math.max(12, radius * 0.9) : Math.max(6, radius * 0.45);
-          ctx.shadowColor = zeroArmor
-            ? `rgba(251,113,133,${0.30 + 0.35 * pulse})`
-            : "rgba(239,68,68,0.30)";
-
-          if (zeroArmor) {
-            ctx.strokeStyle = `rgba(251,113,133,${0.22 + 0.22 * pulse})`;
-            ctx.lineWidth = Math.max(2.4, radius * 0.11);
-            ctx.beginPath();
-            ctx.arc(px, py, radius * 1.02, 0, Math.PI * 2);
-            ctx.stroke();
+        if (e.poisonStacks > 0 && !inspectClean) {
+          ctx.fillStyle = "#61e098";
+          ctx.fillRect(px - radius * .42, py + radius * .72, radius * .84, Math.max(2, radius * .14));
+          if (selected || (e.isBoss && !reducedEffects)) {
+            const raw = e.poisonStacks * e.poisonPerTick * (1 - (e.poisonResist || 0));
+            const dps = applyMagicDamage(raw, e.mr, e.poisonMagicPen) * e.damageTakenMultiplier / e.poisonTickCD;
+            const label = "☣ " + formatCompact(e.poisonStacks) + " · " + formatCompact(dps) + "/s";
+            ctx.font = "bold 12px system-ui"; ctx.textAlign = "center"; ctx.textBaseline = "bottom";
+            const w = ctx.measureText(label).width + 8;
+            ctx.fillStyle = "#102c28"; ctx.fillRect(px - w / 2, py - radius - 36, w, 16);
+            ctx.fillStyle = "#a4ffd1"; ctx.fillText(label, px, py - radius - 20);
           }
-
-          ctx.strokeStyle = "rgba(15,23,42,0.92)";
-          ctx.lineWidth = darkW;
-          ctx.beginPath();
-          ctx.moveTo(px - s, py - s); ctx.lineTo(px + s, py + s);
-          ctx.moveTo(px + s, py - s); ctx.lineTo(px - s, py + s);
-          ctx.stroke();
-
-          ctx.strokeStyle = zeroArmor
-            ? `rgba(254,205,211,${0.90 + 0.08 * pulse})`
-            : "rgba(248,113,113,0.98)";
-          ctx.lineWidth = brightW;
-          ctx.beginPath();
-          ctx.moveTo(px - s, py - s); ctx.lineTo(px + s, py + s);
-          ctx.moveTo(px + s, py - s); ctx.lineTo(px - s, py + s);
-          ctx.stroke();
-
-          ctx.restore();
         }
-
-        if(e.slowTime>0){
-          ctx.strokeStyle="rgba(255,255,255,0.85)";
-          ctx.lineWidth=2;
-          ctx.beginPath();
-          ctx.arc(px,py,radius*1.25,0,Math.PI*2);
-          ctx.stroke();
-        }
-
-        if(e.frostbiteTime>0 || e.frostbiteDotTime>0){
-          const baseW = radius*1.05;
-          const baseH = radius*0.50;
-          const cx = px;
-          const cy = py + radius*0.95;
-          const skew = radius*0.22;
-          const semiR = baseW*0.38;
-
-          ctx.fillStyle="rgba(248,250,252,0.70)";
-          ctx.strokeStyle="rgba(255,255,255,0.90)";
-          ctx.lineWidth=2;
-
-          ctx.beginPath();
-          ctx.moveTo(cx - baseW + skew, cy - baseH);
-          ctx.lineTo(cx + baseW + skew, cy - baseH);
-          ctx.lineTo(cx + baseW - skew, cy + baseH);
-          ctx.lineTo(cx - baseW - skew, cy + baseH);
-          ctx.closePath();
-          ctx.fill();
-          ctx.stroke();
-
-          ctx.fillStyle="rgba(15,23,42,0.20)";
-          ctx.beginPath();
-          ctx.arc(cx, cy - baseH, semiR, 0, Math.PI, true);
-          ctx.fill();
-        }
-
-        if(e.poisonStacks > 0){
-          const pp = 0.55 + 0.45*Math.sin((tNow - e.birthT)*9.0);
-          ctx.fillStyle = `rgba(34,197,94,${0.06 + 0.10*pp})`;
-          ctx.beginPath();
-          ctx.arc(px, py, radius*1.35, 0, Math.PI*2);
-          ctx.fill();
-
-          const stacks = Math.max(0, Number(e.poisonStacks) || 0);
-          const stackText = stacks >= 10
-            ? String(Math.floor(stacks))
-            : stacks.toFixed(1).replace(/\.0$/, "");
-          const rawTick = stacks * e.poisonPerTick * (1 - (e.poisonResist || 0));
-          const dps = Math.round(applyMagicDamage(rawTick, e.mr, e.poisonMagicPen) * e.damageTakenMultiplier / e.poisonTickCD);
-          const poisonLabel = `☣ ${stackText} • ${formatCompact(dps)}/s`;
-          const segmentCount = Math.min(6, Math.max(1, Math.ceil(stacks)));
-          ctx.save();
-          ctx.strokeStyle = `rgba(74,222,128,${0.48 + 0.34 * pp})`;
-          ctx.lineWidth = Math.max(1.2, radius * 0.06);
-          for (let segment = 0; segment < segmentCount; segment += 1) {
-            const start = -Math.PI / 2 + (Math.PI * 2 * segment) / 6 + 0.07;
-            const end = start + (Math.PI * 2) / 6 - 0.14;
-            ctx.beginPath();
-            ctx.arc(px, py, radius * 1.24, start, end);
-            ctx.stroke();
-          }
-
-          const poisonFont = Math.max(9, Math.floor(radius * 0.42));
-          ctx.font = `800 ${poisonFont}px system-ui`;
-          ctx.textAlign = "center";
-          ctx.textBaseline = "middle";
-          const badgeW = Math.max(radius * 1.65, ctx.measureText(poisonLabel).width + 12);
-          const badgeH = Math.max(13, poisonFont + 7);
-          const badgeX = px - badgeW / 2;
-          const badgeY = py - radius - (e.isBoss
-            ? Math.max(28, this.tileSize * 0.86)
-            : Math.max(17, this.tileSize * 0.55));
-          const badgeR = Math.min(badgeH / 2, 7);
-          ctx.fillStyle = "rgba(6,78,59,0.78)";
-          ctx.beginPath();
-          ctx.moveTo(badgeX + badgeR, badgeY - badgeH / 2);
-          ctx.lineTo(badgeX + badgeW - badgeR, badgeY - badgeH / 2);
-          ctx.quadraticCurveTo(badgeX + badgeW, badgeY - badgeH / 2, badgeX + badgeW, badgeY);
-          ctx.quadraticCurveTo(badgeX + badgeW, badgeY + badgeH / 2, badgeX + badgeW - badgeR, badgeY + badgeH / 2);
-          ctx.lineTo(badgeX + badgeR, badgeY + badgeH / 2);
-          ctx.quadraticCurveTo(badgeX, badgeY + badgeH / 2, badgeX, badgeY);
-          ctx.quadraticCurveTo(badgeX, badgeY - badgeH / 2, badgeX + badgeR, badgeY - badgeH / 2);
-          ctx.closePath();
-          ctx.fill();
-          ctx.strokeStyle = `rgba(74,222,128,${0.60 + 0.28 * pp})`;
-          ctx.lineWidth = 1;
-          ctx.stroke();
-          if (!lowEffects) {
-            ctx.shadowBlur = Math.max(4, poisonFont * 0.8);
-            ctx.shadowColor = "rgba(34,197,94,0.55)";
-          }
-          ctx.fillStyle = "rgba(220,252,231,0.98)";
-          ctx.fillText(poisonLabel, px, badgeY + 0.5);
-          ctx.restore();
-        }
-
         if(e===this.selectedEnemy){
           ctx.strokeStyle="rgba(250,204,21,0.85)";
           ctx.lineWidth=2;
@@ -3897,12 +3688,7 @@ class Game {
       for (const e of this.enemies) {
         const px=this.offsetX + e.x*this.tileSize;
         const py=this.offsetY + e.y*this.tileSize;
-        const hpScale = clamp((0.85 + Math.log2(Math.max(16, e.maxHP))/12) * 1.12, 0.95, 1.7);
-        const bossScale = e.isBoss ? 1.6 : 1.0;
-        const walkFreq = 4.0 + e.baseSpeed*2.5;
-        const walkAmp = 0.05 + e.baseSpeed*0.015;
-        const pulse = 1 + Math.sin((tNow - e.birthT)*walkFreq) * walkAmp;
-        const radius = this.tileSize * 0.23 * hpScale * bossScale * pulse;
+        const radius = enemyRadius(e.typeId, this.tileSize);
         const hpPct = clamp(e.hp / e.maxHP, 0, 1);
         const barH = e.isBoss ? Math.max(6, this.tileSize * 0.10) : Math.max(4, this.tileSize * 0.055);
         const barY = py - radius - Math.max(9, this.tileSize * 0.16);
@@ -3912,7 +3698,7 @@ class Game {
             ? "rgba(248,113,113,0.94)"
             : (hpPct <= 0.55 ? "rgba(251,191,36,0.92)" : "rgba(74,222,128,0.90)"));
         ctx.save();
-        if (e.isBoss || hpPct <= 0.25) {
+        if (!reducedEffects && (e.isBoss || hpPct <= 0.25)) {
           ctx.shadowBlur = Math.max(4, barH * 1.8);
           ctx.shadowColor = hpColor;
         }
@@ -3999,7 +3785,16 @@ class Game {
       };
 
       // projectiles
-      for(const p of this.projectiles){
+      const shotStride = reducedEffects ? Math.max(1, Math.ceil(this.projectiles.length / 28)) : 1;
+      for(let i = 0; showShots && i < this.projectiles.length; i += shotStride){
+        const p = this.projectiles[i];
+        if (reducedEffects) {
+          if (p._spent) continue;
+          ctx.fillStyle = p.visual?.color || "#d9f0ff";
+          const size = Math.max(2, this.tileSize * .065);
+          ctx.fillRect(this.offsetX + p.x * this.tileSize - size / 2, this.offsetY + p.y * this.tileSize - size / 2, size, size);
+          continue;
+        }
         if (p.trailNodes?.length) {
           for (const n of p.trailNodes) {
             const tx = this.offsetX + n.x * this.tileSize;
@@ -4072,7 +3867,8 @@ class Game {
       }
 
       // lines
-      for(const fx of this.effects){
+      if (showShots) for(const fx of this.effects){
+        if (!Number.isFinite(fx.ax)) continue;
         const ax=this.offsetX + fx.ax*this.tileSize;
         const ay=this.offsetY + fx.ay*this.tileSize;
         const bx=this.offsetX + fx.bx*this.tileSize;
@@ -4086,7 +3882,8 @@ class Game {
       }
 
       // floating texts
-      for (const f of this.floaters) {
+      for (let i = reducedEffects ? Math.max(0, this.floaters.length - 10) : 0; !inspectClean && i < this.floaters.length; i++) {
+        const f = this.floaters[i];
         const a = f.alpha();
         const px=this.offsetX + f.x*this.tileSize;
         const py=this.offsetY + f.y*this.tileSize;
@@ -4153,7 +3950,7 @@ class Game {
 
       // center queue in neon box format
       const active = this.centerQueue.filter(c => (c.delay ?? 0) <= 0);
-      if (active.length) {
+      if (!inspectClean && active.length) {
         const top = active[0];
         const maxLife = Math.max(2.0, top.maxLife ?? top.life ?? 2.0);
         const a = clamp((top.life ?? 0) / maxLife, 0, 1);
@@ -4164,7 +3961,7 @@ class Game {
         drawNeonBox(x, y, w, h, "", `${top.text}`, "", "rgba(250,204,21,0.95)", a);
       }
 
-      if (this.waveEndUplinkNotice) {
+      if (!inspectClean && !reducedEffects && this.waveEndUplinkNotice) {
         const n = this.waveEndUplinkNotice;
         const a = clamp((n.life ?? 0) / (n.maxLife ?? 3.6), 0, 1);
         const size = 148;
@@ -4179,7 +3976,7 @@ class Game {
         drawNeonBox(leftX, y, size, size, "CORE UPLINK", `+${formatCompact(n.coreGain)} HP`, `Wave ${n.waveNum} • ${n.casts} casts`, "rgba(56,189,248,0.95)", a);
         drawNeonBox(rightX, y, size, size, "GOLD PAYOUT", `+${formatCompact(n.goldGain)}g`, `Wave ${n.waveNum} • ${n.casts} casts`, "rgba(250,204,21,0.95)", a);
       }
-      if (this.carepackageNotice) {
+      if (!inspectClean && !reducedEffects && this.carepackageNotice) {
         const n = this.carepackageNotice;
         const a = clamp((n.life ?? 0) / (n.maxLife ?? 3.2), 0, 1);
         const size = 148;
@@ -4277,9 +4074,9 @@ class Game {
       const towerState = tower ? [
         this.getSelectedPanelObjectId(tower), tower.def?.id || "",
         tower.level, tower.secondaryLevel || 0,
-        tower.archerSpecialization, tower.focusStacks,
+        tower.basicPath, tower.skillPath, tower.focusStacks,
         tower.targetMode || "", Math.round(Number(tower.spentGold) || 0),
-        Math.round(Number(tower.damageDealt) || 0), Math.round(Number(tower.kills) || 0),
+        Math.round(Number(tower.damageDealt) || 0), Math.round(tower.overkillDealt || 0), Math.round(Number(tower.kills) || 0),
         compact(tower.AD?.[0]), compact(tower.AD?.[1]), compact(tower.baseAS),
         compact(tower.baseRange), compact(tower.critChance), compact(tower.critDmg),
         compact(tower.magicBonus), compact(tower.magicBonusExact), compact(tower.mana),
@@ -4343,6 +4140,7 @@ class Game {
       }
       this._uiDirty = false;
       this._uiRefreshTimer = 0;
+      this.refreshCombatTools?.();
       // HUD stats (canvas iÃ§i ama DOM)
       if (this.hudGoldEl) this.hudGoldEl.textContent=formatCompact(this.gold);
       if (this.hudCoreHpEl) this.hudCoreHpEl.textContent=formatCompact(this.coreHP);
@@ -4420,9 +4218,9 @@ class Game {
       const panelSignature = this.getSelectedPanelSignature(inspectMode);
       if (panelSignature === this._selectedPanelSignature) return;
       this._selectedPanelSignature = panelSignature;
-      const pathPicker = this.uiAdapter.refs.archerPathPicker;
+      const pathPicker = this.uiAdapter.refs.specializationBtn;
       if (pathPicker) {
-        pathPicker.hidden = !this.selectedTowerInstance?.canChooseArcherPath() || this.gameOver ||
+        pathPicker.hidden = !this.selectedTowerInstance?.pendingSpecialization() || this.gameOver ||
           this.winModalOpen || isModalOpen() || !!this.selectedEnemy;
       }
       const calcFastUpgradeCost = (t) => {
@@ -4447,6 +4245,7 @@ class Game {
         const peelMag = t.peelMul("mag");
         const sim = {
           def: t.def,
+          basicPath: t.basicPath, skillPath: t.skillPath,
           level: t.level,
           AD: [t.AD[0], t.AD[1]],
           baseAS: t.baseAS,
@@ -4514,12 +4313,13 @@ class Game {
         const adHigh = Math.round(sim.AD[1] * sim.perks.adMul * sim.perks.dmgMul * peelAd);
         const as = Math.max(0.05, sim.baseAS * sim.perks.asMul * sim.tempASMul * peelAs);
         const peelRange = t.peelMul("rng");
-        const range = Math.max(1, 1 + (Math.max(1, sim.baseRange) - 1) * peelRange);
+        const range = Math.max(1, 1 + (Math.max(1, sim.baseRange) - 1) * peelRange) + (sim.basicPath === "reach" ? 0.55 : 0);
         const critChance = clamp(sim.critChance, 0, 1);
         const critMult = Math.max(1, Number(sim.critDmg) || 1);
         const magic = Math.round(sim.magicBonus * sim.perks.magMul * sim.perks.dmgMul * peelMag);
-        const manaRegen = Math.max(0, Number(sim.manaRegen) || 0);
+        const manaRegen = Math.max(0, Number(sim.manaRegen) || 0) * manaRate(sim);
         const bounce = sim.def.id === "peel" ? peelBounceCountFromAD(sim.AD, sim.perks.adMul * peelAd) : 0;
+        sim.AS = as;
         const skillText = (sim.def.skillDesc ? sim.def.skillDesc(sim) : "—");
         const peelPower = (sim.def.id === "peel") ? Math.round(peelBuffPower(sim) * 100) : 0;
 
@@ -4533,7 +4333,7 @@ class Game {
           critMult,
           magic,
           manaRegen,
-          manaHit: sim.manaOnHit,
+          manaHit: sim.manaOnHit * manaRate(sim),
           bounce,
           skillText,
           peelPower
@@ -4664,9 +4464,9 @@ class Game {
           : ``;
         const baseSkillTextRaw = baseView?.skillText || "—";
         const autoAttackText = (typeof t.def.autoAttackDesc === "function")
-          ? (t.def.autoAttackDesc(t) || "—")
+          ? (t.def.autoAttackDesc(t, statValue) || "—")
           : (t.def.autoAttackDesc || "—");
-        const skillText = baseSkillTextRaw.replaceAll("\n","<br/>");
+        const skillText = (t.def.skillDesc?.(t, statValue) || "—").replaceAll("\n","<br/>");
         const prestigeDesc = typeof t.def.prestige?.desc === "function"
           ? t.def.prestige.desc(t)
           : t.def.prestige?.desc;
@@ -4680,8 +4480,8 @@ class Game {
         const prestigeManaLine = (t.level>=CFG.PRESTIGE_LEVEL && t.prestigeMaxMana>0)
           ? `${t.prestigeMana.toFixed(0)}/${t.prestigeMaxMana} (${(t.prestigeActive>0? `ACTIVE ${t.prestigeActive.toFixed(1)}s` : "ready in ~"+Math.max(0, (t.prestigeMaxMana - t.prestigeMana)/(t.prestigeMaxMana/CFG.PRESTIGE_RECHARGE_TIME_SEC)).toFixed(0)+"s")})`
           : "";
-        const towerOverkill = this.runStats?.towerOverkill?.[t.def.id] || 0;
-        const damageSummary = `${formatCompact(t.damageDealt)} real / ${formatCompact(towerOverkill)} overkill / ${t.kills} kills (${dmgPct.toFixed(1)}%)`;
+        const towerOverkill = t.overkillDealt || 0;
+        const damageSummary = `${formatCompact(t.damageDealt)} real / ${formatCompact(towerOverkill)} overkill${t.partialOverkill ? " since load" : ""} / ${t.kills} kills (${dmgPct.toFixed(1)}%)`;
         const peelUplinkTotalsLine = isPeel
           ? `<div class="selRow"><div class="k">Uplink HP / Gold</div><div class="v">+${formatCompact(t.uplinkTotalCore || 0)} HP / +${formatCompact(t.uplinkTotalGold || 0)}g</div></div>`
           : ``;
@@ -4790,11 +4590,11 @@ class Game {
           ? `<span class="selPlus"> (+${previewView.peelPower - baseView.peelPower}%)</span>`
           : "";
         const peelPowerLine = isPeel
-          ? `<div class="selRow"><div class="k">Buff Power</div><div class="v">+${baseView?.peelPower ?? Math.round(peelBuffPower(t)*100)}%${peelPowerPreview}</div></div>`
+          ? `<div class="selRow"><div class="k">Buff Power</div><div class="v scale-magic">+${baseView?.peelPower ?? Math.round(peelBuffPower(t)*100)}%${peelPowerPreview}</div></div>`
           : ``;
         const magePrestigeBuffLine = (t.def.id === "mage" && t.level >= CFG.PRESTIGE_LEVEL)
           ? (() => {
-              const aura = magePrestigeAuraProfile();
+              const aura = magePrestigeAuraProfile(t);
               const auraMul = aura.manaMultiplier;
               const auraRange = t.range + aura.rangeBonus;
               return `<div class="selHint"><b>Mage Prestige Buff</b>: Mana x${auraMul.toFixed(2)} in ${auraRange.toFixed(2)} range.</div>`;
@@ -4816,7 +4616,7 @@ class Game {
               const b = Number(bx[1]);
               const p = Number(px[1]);
               if (Number.isFinite(b) && Number.isFinite(p) && Math.abs(p - b) > 0.0001) {
-                return `<span class="skillPreviewInline">(x${p.toFixed(2)})</span>`;
+                return `<span class="skillPreviewInline scale-magic">(x${p.toFixed(2)})</span>`;
               }
             }
             return "";
@@ -4842,8 +4642,8 @@ class Game {
               if (dShred !== 0) parts.push(`Armor Shred +${dShred}`);
             }
           } else if (towerId === "blizzard") {
-            const b = /(\d+)% slow for ([\d.]+)s[\s\S]*?(\d+) magic damage/i.exec(baseRaw);
-            const p = /(\d+)% slow for ([\d.]+)s[\s\S]*?(\d+) magic damage/i.exec(previewRaw);
+            const b = /(\d+)% slow for ([\d.]+)s[\s\S]*?(\d+) base magic damage/i.exec(baseRaw);
+            const p = /(\d+)% slow for ([\d.]+)s[\s\S]*?(\d+) base magic damage/i.exec(previewRaw);
             if (b && p) {
               const dSlow = Number(p[1]) - Number(b[1]);
               const dDur = Number(p[2]) - Number(b[2]);
@@ -4872,37 +4672,22 @@ class Game {
             const dBuff = (previewView && baseView) ? (previewView.peelPower - baseView.peelPower) : 0;
             if (dBuff !== 0) parts.push(`Buff Power +${dBuff}%`);
           }
-          return parts.length ? `<span class="skillPreviewInline">(${parts.join(", ")})</span>` : "";
+          return parts.length ? `<span class="skillPreviewInline">(${parts.map(p => p.startsWith("Jump x") ? p : '<span class="scale-magic">' + p + '</span>').join(", ")})</span>` : "";
         };
 
-        let skillTextWithPreview = skillText;
-        let skillPreviewSlot = "&nbsp;";
-        if (previewView && baseView) {
-          const previewSkillRaw = previewView.skillText || "";
-          const inlinePreview = buildSkillInlinePreview(t.def.id, baseSkillTextRaw, previewSkillRaw);
-          if (inlinePreview) {
-            if (t.def.id === "archer") {
-              const baseX = /x(\d+(?:\.\d+)?)/.exec(baseSkillTextRaw);
-              if (baseX) {
-                const oldTok = `x${baseX[1]}`;
-                const newTok = `x${baseX[1]} ${inlinePreview}`;
-                skillTextWithPreview = skillText.replace(oldTok, newTok);
-              }
-            } else {
-              skillPreviewSlot = inlinePreview;
-            }
-          }
-        }
+        const skillPreviewSlot = previewView && baseView
+          ? buildSkillInlinePreview(t.def.id, baseSkillTextRaw, previewView.skillText) || "&nbsp;"
+          : "&nbsp;";
 
         info.innerHTML = `
           <div class="selRow"><div class="k">Tower</div><div class="v"><span class="${nameClass}">${t.def.name}</span></div></div>
           <div class="selRow"><div class="k">Level</div><div class="v"><span class="${levelClass}">${t.level}</span>${levelPreview}</div></div>
           ${t.def.id==="sniper" ? `<div class="selRow"><div class="k">Secondary Lv</div><div class="v"><span class="${secondaryClass}">${t.secondaryLevel ?? 0}</span></div></div>` : ``}
-          <div class="selRow"><div class="k">${t.def.id === "peel" ? "Bounce" : "AD"}</div><div class="v">${adValue}</div></div>
-          <div class="selRow"><div class="k">AS</div><div class="v">${asValue}</div></div>
+          <div class="selRow"><div class="k">${t.def.id === "peel" ? "Bounce" : "AD"}</div><div class="v scale-attack">${adValue}</div></div>
+          <div class="selRow"><div class="k">AS</div><div class="v scale-speed">${asValue}</div></div>
           <div class="selRow"><div class="k">Range</div><div class="v">${rangeValue}</div></div>
           <div class="selRow"><div class="k">Crit</div><div class="v">${critValue}</div></div>
-          <div class="selRow"><div class="k">Magic</div><div class="v">${magicValue}</div></div>
+          <div class="selRow"><div class="k">Magic</div><div class="v scale-magic">${magicValue}</div></div>
           ${peelPowerLine}
           ${uplinkCastsLine}
           <div class="selRow"><div class="k">Mana</div><div class="v">${primaryManaLine}</div></div>
@@ -4915,8 +4700,9 @@ class Game {
           ${peelBuffLine}
           ${t.archerSpecialization === "focus" ? `<div class="selRow"><div class="k">Next shot damage on same enemy</div><div class="v">+${focusBonusPercent(t, t.focusTarget)}%</div></div>` : ""}
 
-          ${hideMageCombatDetail ? `` : `<div class="selHint"><b>Auto Attack</b>: ${autoAttackText}</div>`}
-          ${hideMageCombatDetail ? `` : `<div class="selHint"><b>${t.def.skillName}</b>: ${skillTextWithPreview}<span class="skillPreviewSlot">${skillPreviewSlot}</span></div>`}
+          ${hideMageCombatDetail ? `` : `<div class="selHint"><b>Auto Attack</b>: ${t.def.id === "archer" && t.basicPath ? "Fast single-target shots." : autoAttackText}</div>`}
+          ${["basic","skill"].map(stage => { const p = chosenPath(t, stage); return p ? `<div class="specChange" style="--path-color:${p.color}"><b>${stage === "basic" ? "Basic" : t.def.skillName} · ${p.name}</b> ${p.description}</div>` : ""; }).join("")}
+          ${hideMageCombatDetail ? `` : `<div class="selHint"><b>${t.def.skillName}</b>: ${skillText}<span class="skillPreviewSlot">${skillPreviewSlot}</span></div>`}
           ${magePrestigePreviewLine}
           ${t.level>=CFG.PRESTIGE_LEVEL ? `<div class="selHint"><b>Prestige</b>: ${prestigeText}</div>` : ``}
           ${magePrestigeCantAttackLine}
@@ -4957,26 +4743,26 @@ class Game {
               magicBonusExact: b.MD,
               perks: { magMul: 1 },
               peelBuffs: { mag: { mul: 1 } }
-            }) || "—")
+            }, statValue) || "—")
           : (d.autoAttackDesc || "—");
-        const desc=(d.skillDesc ? d.skillDesc({level:1, magicBonus:d.base.MD, perks:{magMul:1, dmgMul:1}}) : "—").replaceAll("\n","<br/>");
+        const desc=(d.skillDesc ? d.skillDesc({level:1, AS: b.AS, magicBonus:d.base.MD, perks:{magMul:1, dmgMul:1}}, statValue) : "—").replaceAll("\n","<br/>");
         const manaLine = (d.skillManaCost>0) ? `${d.skillManaCost}` : (d.id==="sniper" ? "Carepackage" : "—");
         const isPeel = d.id === "peel";
         const baseBounce = isPeel ? peelBounceCountFromAD(b.AD, 1) : 0;
         const adLine = isPeel
-          ? `<div class="selRow"><div class="k">Bounce</div><div class="v">${baseBounce}</div></div>`
-          : `<div class="selRow"><div class="k">AD</div><div class="v">${formatCompact(b.AD[0])}-${formatCompact(b.AD[1])}</div></div>`;
+          ? `<div class="selRow"><div class="k">Bounce</div><div class="v scale-attack">${baseBounce}</div></div>`
+          : `<div class="selRow"><div class="k">AD</div><div class="v scale-attack">${formatCompact(b.AD[0])}-${formatCompact(b.AD[1])}</div></div>`;
         const peelPowerLine = isPeel
-          ? `<div class="selRow"><div class="k">Buff Power</div><div class="v">+${Math.round(peelBuffPower({ magicBonus: b.MD, perks:{ magMul:1 } })*100)}%</div></div>`
+          ? `<div class="selRow"><div class="k">Buff Power</div><div class="v scale-magic">+${Math.round(peelBuffPower({ magicBonus: b.MD, perks:{ magMul:1 } })*100)}%</div></div>`
           : ``;
         info.innerHTML = `
           <div class="selRow"><div class="k">Tower</div><div class="v"><b>${d.name}</b></div></div>
           <div class="selRow"><div class="k">Cost</div><div class="v">${d.cost}</div></div>
           ${adLine}
-          <div class="selRow"><div class="k">AS</div><div class="v">${b.AS.toFixed(2)}</div></div>
+          <div class="selRow"><div class="k">AS</div><div class="v scale-speed">${b.AS.toFixed(2)}</div></div>
           <div class="selRow"><div class="k">Range</div><div class="v">${b.Range.toFixed(2)}</div></div>
           <div class="selRow"><div class="k">Crit</div><div class="v">${(b.CrC*100).toFixed(1)}% / x${b.CrD.toFixed(2)}</div></div>
-          <div class="selRow"><div class="k">Magic</div><div class="v">${b.MD}</div></div>
+          <div class="selRow"><div class="k">Magic</div><div class="v scale-magic">${b.MD}</div></div>
           ${peelPowerLine}
           <div class="selRow"><div class="k">Skill Mana</div><div class="v">${manaLine}</div></div>
           <div class="selRow"><div class="k">Mana Regen</div><div class="v">${b.MaR.toFixed(1)}/s</div></div>
@@ -5029,6 +4815,7 @@ class Game {
       const menuOpen = typeof this.menuVisibility === "function" && this.menuVisibility();
       if (perfEnabled) perfStart = performance.now();
       let simulationSteps = 0;
+      if (!menuOpen) this.updateVisualLoad(Number(fpsAcc.label));
       if (!menuOpen) {
         this._simulationAccumulator = Math.min(
           (Number(this._simulationAccumulator) || 0) + dt,
@@ -5048,7 +4835,10 @@ class Game {
       if (perfEnabled) this._perfAcc.updateMs += (performance.now() - perfStart);
 
       if (perfEnabled) perfStart = performance.now();
-      if (!menuOpen) this.draw();
+      if (!menuOpen && (!this.gameOver || !this._inspectDrawTime || t - this._inspectDrawTime >= 0.1)) {
+        this.draw();
+        this._inspectDrawTime = this.gameOver ? t : 0;
+      }
       if (perfEnabled) this._perfAcc.drawMs += (performance.now() - perfStart);
 
       this._uiRefreshTimer += dt;

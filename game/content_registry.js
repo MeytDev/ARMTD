@@ -12,7 +12,7 @@ const CAMPAIGN_MAP_CARD_DEFS = Object.freeze([
   Object.freeze({ id: 4, mapIndex: 4, defaultTitle: "Map 5", dynamicMapTitle: true, forcePlayable: false, image: "", targetWave: 120, wip: true }),
   Object.freeze({ id: 5, mapIndex: 5, defaultTitle: "Map 6", dynamicMapTitle: true, forcePlayable: false, image: "", targetWave: 125, wip: true }),
   Object.freeze({ id: 6, mapIndex: 6, defaultTitle: "Map 7", dynamicMapTitle: true, forcePlayable: false, image: "", targetWave: 130, wip: true }),
-  Object.freeze({ id: 7, mapIndex: 7, defaultTitle: "Map 8", dynamicMapTitle: true, forcePlayable: false, image: "", targetWave: 135, wip: true }),
+  Object.freeze({ id: 7, mapIndex: 7, defaultTitle: "Map 8", dynamicMapTitle: true, forcePlayable: false, image: "", targetWave: 135, challenge: "No 2×2 plots for Peel Tower", wip: true }),
   Object.freeze({ id: 8, mapIndex: 8, defaultTitle: "Map 9", dynamicMapTitle: true, forcePlayable: false, image: "", targetWave: 140, wip: true }),
   Object.freeze({ id: 9, mapIndex: 9, defaultTitle: "Map 10", dynamicMapTitle: true, forcePlayable: false, image: "", targetWave: 145, wip: true })
 ]);
@@ -42,6 +42,7 @@ function buildCampaignCard(template){
     mapIndex: playable && hasPlayableIndex ? template.mapIndex : null,
     image: String(template?.image || ""),
     targetWave,
+    challenge: template?.challenge || "",
     wip: !!template?.wip
   };
 }

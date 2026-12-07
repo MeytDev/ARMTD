@@ -225,9 +225,7 @@
       <div class="sideHud">
         <div id="hudSelected" class="hudBlock">
           <h3>Selected</h3>
-          <fieldset id="archerPathPicker" hidden>
-            <legend>Choose a permanent Archer specialization</legend>
-          </fieldset>
+          <button id="specializationBtn" type="button" hidden>Choose specialization</button>
           <div id="selectedInfoHud" class="small">—</div>
 
           <div class="selBtns">
@@ -251,6 +249,11 @@
       </div>
 
       <div class="canvasWrap">
+        <div class="combatTools"><button type="button" id="projectileToggle" aria-pressed="true">Projectiles · On</button><button type="button" id="meterToggle" aria-pressed="false">DPS meter</button></div>
+        <section id="damageMeter" hidden aria-label="Damage meter">
+          <header class="meterHandle"><strong>Damage meter</strong><button type="button" data-fold aria-label="Collapse damage meter">−</button><button type="button" data-close aria-label="Close damage meter">×</button></header>
+          <div class="meterContent"><div class="meterLegend"><span title="Actual enemy HP removed per game second. Shared poison ticks follow each tower’s stack contribution.">Last 5 game seconds</span><b>DPS</b></div><div class="meterRows"></div></div>
+        </section>
         <div id="mapWipBanner" class="mapWipBanner hidden">WORK IN PROGRESS</div>
         <canvas id="c"></canvas>
       </div>
@@ -328,6 +331,7 @@
   <div class="modal">
     <h3 id="modalTitle">Special Upgrade</h3>
     <div id="modalSub" class="sub">Game pauses while choosing.</div>
+    <label id="pathFilter" hidden>Role <select aria-label="Filter specializations by role"></select></label>
     <div id="choiceGrid" class="choiceGrid"></div>
   </div>
 </div>
@@ -479,7 +483,7 @@
   window.__armtdBoot = window.__armtdBoot || { ok: false, startedAt: Date.now() };
 </script>
 <!-- Entry point (Live Server: open this index.html) -->
-<script type="module" src="game/main.js?v=0.6.34"></script>
+<script type="module" src="game/main.js?v=0.6.35"></script>
 <script>
   (() => {
     const RETRY_KEY = "armtd_boot_retry_v1";

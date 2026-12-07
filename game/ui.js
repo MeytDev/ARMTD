@@ -4,7 +4,7 @@ import { SFX } from "./audio.js";
 import { DEFAULT_KEYBINDS, TOWER_SHORTCUT_ACTIONS, isActionPressed } from "./preferences.js";
 import { CONTENT_REGISTRY } from "./content_registry.js";
 import { isDevToolsEnabled } from "./devtools.js";
-import { ARCHER_PATHS } from "./archer_specialization.js";
+import { mountCombatTools } from "./dps_meter.js";
 
 let modalBack = null;
 let modalTitle = null;
@@ -48,12 +48,26 @@ export function openModal(title, sub, choices, onPick, onHover){
     modalOnHover((idx >= 0 && idx < choices.length) ? choices[idx] : null);
   };
 
+  const filter = document.getElementById("pathFilter");
+  filter.hidden = !choices.every(choice => choice.type);
+  if (!filter.hidden) {
+    const select = filter.querySelector("select");
+    select.replaceChildren(new Option("All roles", ""));
+    for (const category of new Set(choices.map(c => c.type))) {
+      select.add(new Option(category[0].toUpperCase() + category.slice(1), category));
+    }
+    select.onchange = () => {
+      for (const card of choiceGrid.children) card.hidden = !!select.value && card.dataset.role !== select.value;
+    };
+  }
   for(let i=0; i<choices.length; i+=1){
     const c = choices[i];
-    const btn=document.createElement("div");
+    const btn=document.createElement("button");
+    btn.type = "button";
     const rarityClass = c?.rarityId ? `rarity-${c.rarityId}` : "";
     btn.className = `choiceBtn ${rarityClass}`.trim();
     btn.dataset.choiceIdx = String(i);
+    if (c.type) { btn.dataset.role = c.type; btn.style.setProperty("--path-color", c.color); }
     btn.innerHTML = `
       <div class="choiceTitle">${c.title}</div>
       <div class="choiceBody">${c.body}</div>
@@ -286,29 +300,12 @@ export function initUI(game, options={}){
   };
 
   document.getElementById("upgradeBtnHud").onclick = () => upgradeSelected();
-  const pathPicker = game.uiAdapter.refs.archerPathPicker;
-  if (pathPicker) {
-    pathPicker.addEventListener("keydown", (event) => {
-      if (event.code === "Space" || event.key === "Enter") event.stopPropagation();
-    });
-    for (const [id, path] of Object.entries(ARCHER_PATHS)) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.textContent = path.name;
-      const detail = document.createElement("small");
-      detail.textContent = path.description;
-      button.appendChild(detail);
-      button.onclick = () => {
-        const tower = game.selectedTowerInstance;
-        if (!tower || modalOpen || game.gameOver || game.winModalOpen || game.modifierIntroOpen) return;
-        if (!canUiAction("choose_archer_path", { towerId: tower.def.id })) return;
-        if (!tower.chooseArcherPath(id)) return;
-        game.logEvent(`Archer specialized in ${path.name}.`);
-        game.refreshUI(true);
-      };
-      pathPicker.appendChild(button);
-    }
-  }
+  const pathPicker = game.uiAdapter.refs.specializationBtn;
+  if (pathPicker) pathPicker.onclick = () => {
+    const t = game.selectedTowerInstance;
+    if (t && !modalOpen && !game.gameOver && !game.winModalOpen && !game.modifierIntroOpen) game.openSpecialization(t);
+  };
+  mountCombatTools(game);
   const fastUpgradeBtnHud = document.getElementById("fastUpgradeBtnHud");
   if (fastUpgradeBtnHud) fastUpgradeBtnHud.onclick = () => upgradeToNextMultipleOfFive();
   const upgradeBtnHud = document.getElementById("upgradeBtnHud");

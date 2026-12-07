@@ -18,7 +18,7 @@
 
 Gerçek hareket rotasının her parçasını kulenin menzil dairesiyle kestik. Menzile yeniden girişleri ayrı saydık. Son satırdan önceki değer, 15 Runner'ın ilk dalgadaki gerçek çıkış aralığıyla, yavaşlatma veya ölüm yaşamadan yürüdüğü geometrik üst değerdir. Bir Archer aynı anda birincil hedef olarak tek düşmana ateş eder. Birden fazla aday, hedef değiştirme ve alan hasarı için fırsat yaratır.
 
-Neo City'de Blizzard'ın ortanca yasal konumu ilk seviyede yolun hiçbir bölümüne erişemiyor. En iyi konumu ise 11,17 kareyi kapsıyor. Xeno ve Elixir aynı uzunlukta olsa da Archer ve Sniper farklı sayıda kareye erişiyor. Neo City'nin özel avantajı geniş 2×2 destek alanı. Hex Against Four'da tek bir 2×2 yer dahi yok. Yerleşim önizlemesi artık menzilde kalan yol parçalarını, Peel seçiliyken ilk desteği alabilecek müttefikleri gösteriyor. Büyük bir kule için yer kalmadığında dükkân seçiminde İngilizce açıklama çıkıyor.
+Neo City'de Blizzard'ın ortanca yasal konumu ilk seviyede yolun hiçbir bölümüne erişemiyor. En iyi konumu ise 11,17 kareyi kapsıyor. Xeno ve Elixir aynı uzunlukta olsa da Archer ve Sniper farklı sayıda kareye erişiyor. Neo City'nin özel avantajı geniş 2×2 destek alanı. Hex Against Four'daki 2×2 yerleşim yasağı haritanın tasarım kuralı. Oyuncu bu etapta Peel olmadan bir savunma kuruyor. Yerleşim önizlemesi artık menzilde kalan yol parçalarını, Peel seçiliyken ilk desteği alabilecek müttefikleri gösteriyor. Büyük bir kule için yer kalmadığında dükkân seçiminde İngilizce açıklama çıkıyor.
 
 Beş yerleşik harita kodunda giriş veya çekirdek karesi boş arazi görünüyordu. Yeni satın almalarda bu kareler korundu. Önceki sürümde buraya yerleştirilmiş kule, eski kayıt yüklenince konumunu ve yatırımını koruyor. WIP haritalarda tek bir tarama seed'iyle (41) aynı sinerji stratejisi Data Rush'ta 93/115, Hex Against Four'da 110/135 dalga temizledi. Diğer beş WIP haritasında hedefe ulaştı. Hex'te bot yer bulamadığı Peel adımını atlayıp kalan kulelerini kurdu. Bu yedi sonuç harita tasarım sorunlarını aramak için birer örnektir.
 
@@ -37,7 +37,7 @@ Aynı prestij stratejisi Xeno'da hem sıfır hem sekiz nadirlik seviyesinde beş
 
 **Sıfır yıldızla kazanma yolu.** İkinci strateji, Archer prestijini birden fazla Archer ile değerlendiriyor, Breaker'a alan hasarı için yatırım yapıyor, bir Blizzard'ı en hızlı hedefe ve bir Poison'ı en az zehirli hedefe yönlendiriyor. Daha sonra Peel ve Mage birlikte çalışıyor. Gerçek ilk harita kampanyasını 10 seed'in 3'ünde tamamladı. Kazanan seed'ler 97, 211 ve 4093. Aynı strateji ve yıldız seviyesinde ilk beş ve ek beş seed'in sonuçları sırasıyla 2/5 ve 1/5. Örnekler, insan oyuncuların kazanma oranını tahmin etmek için toplanmadı.
 
-**En önemli denge riski Core HP birikimi.** Bu üç zaferde 44, 245 ve 262 düşman çekirdeğe ulaştı. Canı yalnız simülatörde 50 ile sınırlandırıp aynı 10 oyunu tekrarladığımızda tek zafer kaldı. Seed 97 kazandı, 211 dalga 85'i, 4093 dalga 86'yı temizledikten sonra kaybetti. Üst sınırı oyuna almadık. Önce alternatif bir savunmanın daha az kaçakla kazanabildiğini göstermek gerekiyor. Peel'in başlangıç canını aşabildiği ve erken çağrının ödemeyi ne zamana ertelediği artık oyun içinde açıklanıyor.
+**Core HP, Endless için biriktirilen bir kaynaktır.** Tasarımcının elle oynadığı koşularda Neo City kampanyası, yıldız yatırımı ve çekirdeğe ulaşan düşman olmadan tamamlanabiliyor. 0.6.34 botunun üç zaferinde ise 44, 245 ve 262 düşman geçti. Deneysel 50 can sınırıyla aynı on seed'in yalnız birinde bot kazandı. Bu tarihsel deney botun Peel'e ne kadar dayandığını ölçüyor. Can birikimi tasarımda korunuyor. Kampanya zaferini, sıfır kaçak başarısını ve Endless'a taşınan canı ayrı sonuçlar olarak takip edelim.
 
 **Roguelike teklifinin büyüklüğü.** Her kart kendi nadirliğini çeker. Üç karttan en az birinin Legendary veya Mythical olma olasılığı seviye 0'da %3,26, seviye 8'de %28,92. Her seviyenin tam dağılımı katalogda. 0 ve 8 için toplam 60.000 kart çekilerek dağılımlar ayrıca kontrol edildi. Seçilen kule, vuruş miktarı, hedef önceliği ve aktif beceriyi değiştirdiği için nadirlik tek başına savaş değerini açıklamaz. Archer'da %12, aynı düşmana tekrar isabette okun savunma öncesi hasarına eklenen adımdır. Magic, Power Shot üzerinden bu hasara etki edebilir. Yeni kule uzmanlığı tasarlarken aynı açıklıkla hangi istatistiğin hangi davranışı değiştirdiğini göstermeliyiz.
 
@@ -113,3 +113,23 @@ node tools/check_syntax.mjs
 ```
 
 `cleared` çekirdek hayattayken temizlenen son dalga, `wave` ulaşılan son dalgadır. Kontrol noktalarının dört sütunu dalga, Core HP, eldeki altın ve toplam öldürmedir. Nadirlik seviyesi 8, sekiz alışverişin tamamını ifade eder ve 50 kampanya yıldızı gerektirir. Yıldızlar kartların olasılıklarını değiştirir. Oyuncu bireysel bir koşuda istediği teklifin garantisini almaz.
+
+## 0.6.35 için test arayüzü kararı
+
+Oyuncu ekranında ayrı bir denge paneline gerek yok. Hasar ölçeri kule kopyalarının katkısını, harita editöründeki rota önizlemesi de boyanan yol ile gerçekten yürünülen yolu gösteriyor. DPS tek başına destek gücünü ölçmez. Peel için ilk bağlantı ve buff süresini, Blizzard için yavaşlatılan geçiş süresini, Breaker için diğer kulelerin kullandığı zırh kırmayı ve her kurulumda ilk kaçağı izlemek gerekir.
+
+Geliştirici tarafındaki en değerli sonraki araç bir karar kaydı ve tekrar oynatıcıdır. Başlangıç seed’i, harita kodu, simülasyon adımı, konum, hedef modu, harcama ve seçilen teklif kaydedilmeli. Aynı kayıt üzerinde tek bir Blizzard konumu veya 20→21 yükseltme zamanı değiştirilerek ilk kaçak, bitiş canı ve dalga süresi karşılaştırılabilir. Savaş ortasındaki ekran görüntüsü bu zamanlamaları tek başına vermez. Toplu tarama mevcut görüntüsüz araçta kalabilir. Rapordaki 0.6.34 tabloları o sürümün sonuçlarıdır. 0.6.35 simülatörü seviyeler açıldığında uzmanlık da seçer.
+
+0.6.35 kontrolünde sıfır yıldızlı sinerji botunun Neo City sonuçları aşağıdaki gibi. İlk 100 dalgayı üç seed ile denedik. Ölçülen kampanya başarısı oyuncular için bir kazanma oranı tahmini değildir.
+
+| Seed | Temizlenen dalga | İlk kaçak | Toplam kaçak | Kalan Core HP |
+|---:|---:|---:|---:|---:|
+| 17 | 100 | 44 | 251 | 78 |
+| 97 | 100 | 48 | 103 | 206 |
+| 211 | 48 | 40 | 80 | 0 |
+
+Bu örneği yeniden çalıştırmak için `node tools/balance.mjs --maps 1 --seeds 17,97,211 --stars 0 --policies synergy --until 100` komutunu kullanın. Görüntü ayarlarının savaş sonucuna etkisini `node tools/check_combat.mjs` denetler. Testte 125. dalgadan 48 düşman ve yedi kule aynı seed ile oynatılır. Mermi görünürlüğü ve sade çizimin dört birleşiminde can, altın, öldürme, kule hasarı, zehir, destek ve RNG durumu karşılaştırılır.
+
+### Harita yazımı
+
+Harita kodu yürüyüş sırasını saklamaz. Yol hücreleri, engeller, başlangıç ve çekirdeği saklar. Çözücü dört yönde çekirdeğe uzaklıkları hesaplar. Düz devam edebildiği yerde düz gider, dönüşte çekirdeğe kalan mesafeyi ve yön önceliğini kullanır. Döngüden çıkamazsa en kısa bağlı yolu arar. Editörde çizilen yönlü hattı ve adım sayısını takip edin. Sırf boyanmış hücre sayısı, gerçek çatışma süresini vermez. Yayınlanan haritaların sıralı rota koordinatlarını bir regresyon referansı olarak saklamak, sonraki çözücü değişikliklerinde kavşakların sessizce yön değiştirmesini önler. Eşit uzaklıktaki iki dönüşü sıralayan kodda öncelik 0, `|| 99` yüzünden son sıraya düşebiliyor. `?? 99` ile yapılan karşılaştırmada on kampanya haritasının sıralı koordinatları birebir eşleşti. Özel haritalarda geçmiş rotaların korunması için bu düzeltmeyi sürümlü bir harita koduyla birlikte değerlendirmek gerekir. Yeni haritalarda tasarımcı bir kavşağın yönünü kesin seçmek isterse, harita koduna isteğe bağlı ve sıralı geçiş noktaları eklemek iyi bir sonraki adımdır.

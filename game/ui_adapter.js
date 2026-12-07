@@ -29,7 +29,7 @@ const GAME_UI_IDS = {
   waveBossIntel: "waveBossIntel",
   nextWaveNowBtn: "nextWaveNowBtn",
   selectedInfoHud: "selectedInfoHud",
-  archerPathPicker: "archerPathPicker",
+  specializationBtn: "specializationBtn",
   upgradeBtnHud: "upgradeBtnHud",
   fastUpgradeBtnHud: "fastUpgradeBtnHud",
   sellBtnHud: "sellBtnHud",
