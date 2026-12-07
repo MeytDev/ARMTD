@@ -69,11 +69,11 @@ assert.equal(a.damageDealt, 750);
 assert.equal(b.overkillDealt, 500);
 assert.equal(game.damageWindow.dps(a, 15), 0);
 
-function lateBattle(compact, showProjectiles) {
+function lateBattle(compact, showProjectiles, speed = 3) {
   const g = new Simulation(0, 131);
   g.gold = 1e12;
   g.coreHP = 1000;
-  g.gameSpeed = 3;
+  g.gameSpeed = speed;
   g.currentWave = 125;
   g.compactCombat = compact;
   g.simpleProjectiles = compact || !showProjectiles;
@@ -92,7 +92,8 @@ function lateBattle(compact, showProjectiles) {
     const p = g.map.path[e.pathIndex];
     e.x = p.x + .5; e.y = p.y + .5;
   }
-  for (let i = 0; i < 360; i++) g.update(1 / 60);
+  // Same 18 s of game time at every speed: 1080 frames at 1x, 360 at 3x.
+  for (let i = 0, frames = 1080 / speed; i < frames; i++) g.update(1 / 60);
   assert.ok(g.runStats.totalDamage > 0);
   assert.ok(g.runStats.supportBuffEvents > 0);
   return {
@@ -106,4 +107,7 @@ const full = lateBattle(false, true);
 assert.deepEqual(lateBattle(false, false), full);
 assert.deepEqual(lateBattle(true, true), full);
 assert.deepEqual(lateBattle(true, false), full);
-console.log("Combat checks passed: 28 tower builds, legacy Archer, RNG, poison attribution and four wave-125 graphics configurations.");
+// Game speed must not change the outcome: 1x and 2x replay the 3x battle exactly.
+assert.deepEqual(lateBattle(false, true, 1), full);
+assert.deepEqual(lateBattle(false, true, 2), full);
+console.log("Combat checks passed: 28 tower builds, legacy Archer, RNG, poison attribution, four wave-125 graphics configurations and 1x/2x/3x speed parity.");

@@ -154,7 +154,8 @@ const gDead = headless();
 const dead = new Enemy(gDead.map,'runner',1,gDead,null,{noAffix:true});
 dead.pathIndex=gDead.map.path.length-2;
 dead.x=gDead.map.exit.x+0.499;dead.y=gDead.map.exit.y+0.5;dead.hp=1;
-dead.applyPoison(100,1,null);gDead.enemies.push(dead);gDead.update(0.05);
+// The first poison tick lands inside the same fixed 1/60 s step that reaches the exit.
+dead.applyPoison(100,1,null);dead.poisonTickTimer=0.01;gDead.enemies.push(dead);gDead.update(1/60);
 out.dotAtExit={dead:dead.dead,reachedExit:dead.reachedExit,coreHP:gDead.coreHP,gold:gDead.gold};
 const gSave=headless();gSave.started=true;gSave.simTime = 12.5;gSave.queueWave(1);
 gSave.enemies.push(new Enemy(gSave.map,'runner',1,gSave,null,{noAffix:true}));

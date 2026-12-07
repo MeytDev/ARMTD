@@ -671,7 +671,9 @@ function computePrevWaveTotals(prevWave) {
       if (sourceTower) this.lastHitTower = sourceTower;
 
       if (showFloat && actual > 0.5 && this.game && (!this.game.compactCombat || this.game.floaters.length < 18)) {
-        const txt = isCrit ? `💥 ${formatCompact(actual)}` : `${formatCompact(actual)}`;
+        // No emoji: a colour-emoji glyph re-rasterised at a new scale every frame
+        // caused 100-300 ms canvas stalls. Crits stay distinct by colour, size and glow.
+        const txt = formatCompact(actual);
         this.game.floaters.push(acquireFloatingText(this.x, this.y - 0.35, txt, CFG.FLOAT_TEXT_LIFE, isCrit ? CFG.FLOAT_TEXT_CRIT_SIZE : CFG.FLOAT_TEXT_SIZE, isCrit, false, floatColor));
       }
 

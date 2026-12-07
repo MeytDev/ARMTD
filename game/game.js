@@ -38,6 +38,8 @@ const CROWDED_VISUAL_BUDGETS = { rings: 5, effects: 18, floaters: 18, attackFlas
 const SIMULATION_STEP_SEC = 1 / 60;
 const MAX_FRAME_DELTA_SEC = 0.25;
 const MAX_SIMULATION_STEPS_PER_FRAME = 30;
+// Highest dev-tools speed is 10x; leave headroom so no game time is dropped.
+const MAX_SIMULATION_SUBSTEPS_PER_UPDATE = 12;
 const MAX_SPAWNS_PER_WAVE_STEP = 64;
 const VISUAL_BUDGETS = Object.freeze({
   effects: 320,
@@ -2401,8 +2403,50 @@ class Game {
         }
       }
 
-      const sdt = dt * this.gameSpeed;
-      if(sdt <= 0) return;
+      const scaledDt = dt * this.gameSpeed;
+      if(scaledDt <= 0) return;
+      // Game speed changes how many fixed slices run, never their length:
+      // 3x runs three 1/60 s steps, so combat matches 1x step for step.
+      this._simStepAccumulator = Math.min(
+        (Number(this._simStepAccumulator) || 0) + scaledDt,
+        SIMULATION_STEP_SEC * MAX_SIMULATION_SUBSTEPS_PER_UPDATE
+      );
+      let substeps = 0;
+      while (this._simStepAccumulator + 1e-9 >= SIMULATION_STEP_SEC
+        && substeps < MAX_SIMULATION_SUBSTEPS_PER_UPDATE) {
+        this._simStepAccumulator -= SIMULATION_STEP_SEC;
+        substeps += 1;
+        this.stepSimulation(SIMULATION_STEP_SEC);
+        if (this.gameOver) return;
+      }
+      this.updateWallClockNotices(dt);
+    }
+
+    // Announcements stay readable at any game speed, so they use real time.
+    updateWallClockNotices(dt){
+      for (const c of this.centerQueue) {
+        if (!c._normalized) {
+          c.life = Math.max(2.0, c.life ?? 0);
+          c.delay = c.delay ?? 0;
+          c.maxLife = Math.max(c.maxLife ?? 0, c.life);
+          c._normalized = true;
+        }
+        c.delay = (c.delay ?? 0) - dt;
+        if ((c.delay ?? 0) < 0) c.life -= dt;
+      }
+      compactInPlace(this.centerQueue, c => (c.life ?? 0) > 0);
+      if (this.waveEndUplinkNotice) {
+        this.waveEndUplinkNotice.life -= dt;
+        if (this.waveEndUplinkNotice.life <= 0) this.waveEndUplinkNotice = null;
+      }
+      if (this.carepackageNotice) {
+        this.carepackageNotice.life -= dt;
+        const towerAlive = this.towers.includes(this.carepackageNotice.tower);
+        if (this.carepackageNotice.life <= 0 || !towerAlive) this.carepackageNotice = null;
+      }
+    }
+
+    stepSimulation(sdt){
       this.simTime = Math.max(0, Number(this.simTime) || 0) + sdt;
 
       this.autoQueueIfNeeded(sdt);
@@ -2525,20 +2569,6 @@ class Game {
       // Floaters
       for (const f of this.floaters) f.update(sdt);
       compactInPlace(this.floaters, f => !f.dead, releaseFloatingText);
-
-      // Center queue (delay destekli)
-      for (const c of this.centerQueue) {
-        // Keep announcement visibility independent from game speed.
-        if (!c._normalized) {
-          c.life = Math.max(2.0, c.life ?? 0);
-          c.delay = c.delay ?? 0;
-          c.maxLife = Math.max(c.maxLife ?? 0, c.life);
-          c._normalized = true;
-        }
-        c.delay = (c.delay ?? 0) - dt;
-        if ((c.delay ?? 0) < 0) c.life -= dt;
-      }
-      compactInPlace(this.centerQueue, c => (c.life ?? 0) > 0);
       this.trimTransientVisuals();
 
       if (this.nextWaveNowGoldBuff.timeLeft > 0) {
@@ -2565,16 +2595,6 @@ class Game {
 
       compactInPlace(this.enemies, e => !(e.dead || e.reachedExit));
       compactInPlace(this.wavesActive, w => !w.finished);
-
-      if (this.waveEndUplinkNotice) {
-        this.waveEndUplinkNotice.life -= dt;
-        if (this.waveEndUplinkNotice.life <= 0) this.waveEndUplinkNotice = null;
-      }
-      if (this.carepackageNotice) {
-        this.carepackageNotice.life -= dt;
-        const towerAlive = this.towers.includes(this.carepackageNotice.tower);
-        if (this.carepackageNotice.life <= 0 || !towerAlive) this.carepackageNotice = null;
-      }
 
       const waveActiveNow = this.isWaveActive();
       if (this._prevWaveActive && !waveActiveNow) {
